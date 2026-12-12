@@ -60,8 +60,9 @@ class HelpImageGenerator:
             script_dir = os.path.dirname(os.path.abspath(__file__))
             
             font_paths = [
-                os.path.join(script_dir, "fonts", "simhei.ttf"),
-                os.path.join(script_dir, "fonts", "msyh.ttf"),
+                # 项目内置字体（统一使用，随仓库分发）
+                os.path.join(script_dir, "fonts", "Aa偷吃可爱长大的.ttf"),
+                # 以下为系统字体兜底（不随仓库分发）
                 "C:/Windows/Fonts/simhei.ttf",
                 "C:/Windows/Fonts/msyh.ttc",
                 "C:/Windows/Fonts/STHUPO.TTF",

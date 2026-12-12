@@ -916,12 +916,15 @@ class BannedWordDetector:
         WARN_FG = (255, 130, 130)
         BORDER = (70, 75, 85)
 
-        # ---------- 字体 ----------
+        # ---------- 字体（统一使用项目内置字体，系统字体仅兜底）----------
+        _内置字体 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "fonts", "Aa偷吃可爱长大的.ttf")
+
         def _font(size, bold=False):
             candidates = (
-                ["msyhbd.ttc", "msyh.ttc", "simhei.ttf"]
+                [_内置字体, "msyhbd.ttc", "msyh.ttc", "simhei.ttf"]
                 if bold else
-                ["msyh.ttc", "simhei.ttf", "simsun.ttc"]
+                [_内置字体, "msyh.ttc", "simhei.ttf", "simsun.ttc"]
             )
             for name in candidates:
                 try:

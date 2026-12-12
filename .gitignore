@@ -1,4 +1,4 @@
-﻿# Python
+# Python
 __pycache__/
 *.pyc
 *.pyo
@@ -32,7 +32,9 @@ msg_cache.json
 clock_config.json
 
 # Fonts
-fonts/
+# 忽略 fonts 下全部文件，唯独放行抽签/签到实际使用的内置字体
+fonts/*
+!fonts/Aa偷吃可爱长大的.ttf
 
 # Minecraft
 mc/

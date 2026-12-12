@@ -14232,10 +14232,12 @@ class MessageHandler:
             img = Image.new('RGB', (width, height), color='#FFB6C1')  # 粉色背景
             draw = ImageDraw.Draw(img)
             
-            # 尝试加载字体
+            # 尝试加载字体（统一使用项目内置字体）
             try:
-                font_title = ImageFont.truetype("simhei.ttf", 40)
-                font_name = ImageFont.truetype("simhei.ttf", 60)
+                _font_file = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                          "fonts", "Aa偷吃可爱长大的.ttf")
+                font_title = ImageFont.truetype(_font_file, 40)
+                font_name = ImageFont.truetype(_font_file, 60)
             except:
                 font_title = ImageFont.load_default()
                 font_name = ImageFont.load_default()
@@ -14287,11 +14289,13 @@ class MessageHandler:
             img = Image.new('RGB', (width, height), color=bg_color)
             draw = ImageDraw.Draw(img)
             
-            # 加载字体
+            # 加载字体（统一使用项目内置字体）
             try:
-                font_title = ImageFont.truetype("simhei.ttf", 36)
-                font_main = ImageFont.truetype("simhei.ttf", 48)
-                font_sub = ImageFont.truetype("simhei.ttf", 20)
+                _font_file2 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                           "fonts", "Aa偷吃可爱长大的.ttf")
+                font_title = ImageFont.truetype(_font_file2, 36)
+                font_main = ImageFont.truetype(_font_file2, 48)
+                font_sub = ImageFont.truetype(_font_file2, 20)
             except:
                 font_title = ImageFont.load_default()
                 font_main = ImageFont.load_default()
