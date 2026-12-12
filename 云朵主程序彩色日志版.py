@@ -10268,9 +10268,29 @@ class MessageHandler:
             lottery_type = type_map.get(lottery_type, "daily")
             print(f"[抽签调试] 映射后类型={lottery_type}")
 
-            # 获取用户昵称
-            user_name = self._get_user_name(user_id, group_id)
-            print(f"[抽签调试] user_name={user_name}")
+            # ===== 获取用户昵称：优先消息事件里的 sender 群名片/昵称 =====
+            user_name = ""
+            try:
+                _sender = (raw_message_data or {}).get("sender") or {}
+                user_name = str(_sender.get("card") or _sender.get("nickname") or "").strip()
+                if not user_name:
+                    # 官方事件里昵称可能在 author 下
+                    _author = (raw_message_data or {}).get("author") or {}
+                    user_name = str(_author.get("member_nickname")
+                                    or _author.get("username") or "").strip()
+            except Exception as _e_nick:
+                print(f"[抽签调试] ⚠️ 取昵称异常: {_e_nick}")
+                user_name = ""
+            if not user_name:
+                # 兜底：尝试反查（可能返回 ID）
+                try:
+                    user_name = str(self._get_user_name(user_id, group_id) or "").strip()
+                except Exception:
+                    user_name = ""
+            # 【防呆】昵称与 ID 相同视为没有昵称，交给画图层用「未知用户」
+            if user_name == str(user_id):
+                user_name = ""
+            print(f"[抽签调试] user_name={user_name!r} (user_id={user_id})")
 
             try:
                 print(f"[抽签调试] 开始调用 draw_lottery_image...")

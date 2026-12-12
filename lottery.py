@@ -434,8 +434,11 @@ class LotterySystem:
 
         y += 30
 
-        # ===== ⑥ 抽签人 =====
-        _u = f"抽签人: {user_name} ({user_id})"
+        # ===== ⑥ 抽签人（昵称为空或等于 ID 时显示「未知用户」）=====
+        _nick = str(user_name or "").strip()
+        if not _nick or _nick == str(user_id):
+            _nick = "未知用户"
+        _u = f"抽签人: {_nick} ({user_id})"
         try:
             _写文字((W // 2, y), _u, fill="#dddddd", font=_fs, anchor="ma")
         except Exception:
