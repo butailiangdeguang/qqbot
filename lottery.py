@@ -208,128 +208,282 @@ class LotterySystem:
         return result["name"], result["desc"], result["score"]
     
     def _load_font(self):
-        """加载字体"""
+        """加载字体（极度防呆：优先项目内置可爱字体，逐级降级，绝不抛异常）"""
+        self._font_ok = False
+        self.font_title = self.font_big = self.font_normal = self.font_small = None
         try:
-            font_path = os.path.join(self.font_dir, "simhei.ttf")
-            if os.path.exists(font_path):
-                self.font_title = ImageFont.truetype(font_path, 36)
-                self.font_big = ImageFont.truetype(font_path, 48)
-                self.font_normal = ImageFont.truetype(font_path, 20)
-                self.font_small = ImageFont.truetype(font_path, 16)
-                print(f"[抽签系统] 字体加载成功: simhei.ttf")
-                return
-            
-            font_path = os.path.join(self.font_dir, "msyh.ttc")
-            if os.path.exists(font_path):
-                self.font_title = ImageFont.truetype(font_path, 36)
-                self.font_big = ImageFont.truetype(font_path, 48)
-                self.font_normal = ImageFont.truetype(font_path, 20)
-                self.font_small = ImageFont.truetype(font_path, 16)
-                print(f"[抽签系统] 字体加载成功: msyh.ttc")
-                return
-            
+            # ===== 优先：项目内置 Aa偷吃可爱长大的.ttf =====
+            # 文件名含中文，必须走真实路径（os.path.join 天然支持，无需转义）
+            _候选 = [
+                os.path.join(self.font_dir, "Aa偷吃可爱长大的.ttf"),
+                os.path.join(self.font_dir, "simhei.ttf"),
+                os.path.join(self.font_dir, "msyh.ttc"),
+            ]
+            for _fp in _候选:
+                try:
+                    if not _fp or not os.path.exists(_fp):
+                        continue
+                    self.font_title = ImageFont.truetype(_fp, 36)
+                    self.font_big = ImageFont.truetype(_fp, 52)
+                    self.font_normal = ImageFont.truetype(_fp, 22)
+                    self.font_small = ImageFont.truetype(_fp, 17)
+                    self._font_ok = True
+                    print(f"[抽签系统] ✅ 字体加载成功: {os.path.basename(_fp)}")
+                    return
+                except Exception as _e_fp:
+                    print(f"[抽签系统] ⚠️ 字体不可用 {os.path.basename(_fp)}: {_e_fp}")
+                    continue
+
+            # ===== 兜底：系统默认字体（中文可能显示为方块，但不崩）=====
             self.font_title = ImageFont.load_default()
             self.font_big = ImageFont.load_default()
             self.font_normal = ImageFont.load_default()
             self.font_small = ImageFont.load_default()
-            print("[抽签系统] 警告：未找到中文字体")
+            self._font_ok = False
+            print("[抽签系统] ⚠️ 未找到中文字体，使用默认字体（中文可能显示异常）")
         except Exception as e:
-            print(f"[抽签系统] 字体加载失败: {e}")
-            self.font_title = ImageFont.load_default()
-            self.font_big = ImageFont.load_default()
-            self.font_normal = ImageFont.load_default()
-            self.font_small = ImageFont.load_default()
-    
+            print(f"[抽签系统] ❌ 字体加载彻底失败: {e}")
+            # 【关键】即使彻底失败也必须塞可用的默认字体，否则绘制时会二次抛错
+            self._font_ok = False
+            try:
+                _d = ImageFont.load_default()
+                self.font_title = self.font_big = self.font_normal = self.font_small = _d
+            except Exception:
+                self.font_title = self.font_big = self.font_normal = self.font_small = None
+
+    def _安全字体(self, _attr: str):
+        """安全取字体：属性为空时返回默认字体，默认字体也失败则返回 None（绘制时跳过文字）。"""
+        try:
+            _f = getattr(self, _attr, None)
+            if _f is not None:
+                return _f
+        except Exception:
+            pass
+        try:
+            return ImageFont.load_default()
+        except Exception:
+            return None
+
+    def _取今日日历信息(self) -> dict:
+        """取日期/农历/纪念日（与签到共用逻辑，失败返回空，绝不抛异常）"""
+        _r = {"date": "", "lunar": "", "memorial": "", "note": ""}
+        try:
+            import sys as _sys
+            _main = _sys.modules.get("__main__")
+            _now = datetime.now()
+            _r["date"] = _now.strftime("%Y-%m-%d")
+            # 农历：优先调用主程序的本地算法
+            _fn = getattr(_main, "本地计算农历", None)
+            if callable(_fn):
+                _r["lunar"] = str(_fn(_now) or "")
+            # 纪念日
+            _dict = getattr(_main, "NATIONAL_MEMORIAL_DAYS", None)
+            _notes = getattr(_main, "MEMORIAL_DAY_NOTES", None)
+            if isinstance(_dict, dict):
+                _md = _now.strftime("%m-%d")
+                _r["memorial"] = str(_dict.get(_md) or "")
+                if isinstance(_notes, dict):
+                    _r["note"] = str(_notes.get(_md) or "")
+        except Exception as _e:
+            print(f"[抽签系统] ⚠️ 取日历信息失败（仅影响展示）: {_e}")
+        return _r
+
     def draw_lottery_image(self, lottery_type: str, user_id: str, user_name: str) -> Tuple[str, str, str, int]:
-        """生成抽签图片 - 支持随机背景"""
-        # 获取或创建今日结果
+        """生成抽签图片（极限防呆）——随机背景 → 纯黑兜底，文字白色，绝不画出边界。
+
+        返回 (图片路径, 结果名, 签文, 分数)。
+        图片生成彻底失败时抛异常，由调用方降级为纯文本。
+        """
+        import textwrap
+
+        # ===== 结果（与图片是否生成成功无关，先拿到）=====
         result_name, result_desc, score = self._get_or_create_result(lottery_type, user_id)
-        
-        # 获取配置
         config = self.lottery_types.get(lottery_type, self.lottery_types["daily"])
         result_color = "#ffaa44"
         for item in config["items"]:
             if item["name"] == result_name:
-                result_color = item["color"]
+                result_color = item.get("color") or "#ffaa44"
                 break
-        
-        # 获取随机背景
-        bg_path = self._get_random_bg()
-        
-        # 图片尺寸
-        img_width = 600
-        img_height = 500
-        
-        # 创建背景
+
+        # ===== 尺寸 =====
+        W, H = 800, 1000
+        MARGIN = 40
+
+        # ===== ① 背景：随机签底图，失败 → 纯黑底图（不报错）=====
+        用黑底 = False
+        img = None
+        bg_path = None
+        try:
+            bg_path = self._get_random_bg()
+        except Exception as _e_bg:
+            print(f"[抽签系统] ⚠️ 取随机背景异常: {_e_bg}")
+            bg_path = None
+
         if bg_path and os.path.exists(bg_path):
-            # 使用随机背景图片
-            bg_img = Image.open(bg_path)
-            bg_img = bg_img.resize((img_width, img_height), Image.Resampling.LANCZOS)
-            img = bg_img.convert('RGB')
-            # 添加半透明遮罩，让文字更清晰
-            overlay = Image.new('RGBA', (img_width, img_height), (0, 0, 0, 128))
-            img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
-        else:
-            # 默认渐变背景
-            img = Image.new('RGB', (img_width, img_height), color='#1a1a2e')
-            # 添加简单渐变效果
-            for i in range(img_height):
-                r = 26 + int(i / img_height * 10)
-                g = 26 + int(i / img_height * 20)
-                b = 46 + int(i / img_height * 30)
-                for x in range(img_width):
-                    img.putpixel((x, i), (r, g, b))
-        
+            try:
+                with Image.open(bg_path) as _bg:
+                    _bg = _bg.convert("RGB")
+                    _bg = _bg.resize((W, H), Image.Resampling.LANCZOS)
+                    img = _bg.copy()
+                # 半透明遮罩，保证白字可读
+                _ov = Image.new("RGBA", (W, H), (0, 0, 0, 130))
+                img = Image.alpha_composite(img.convert("RGBA"), _ov).convert("RGB")
+                print(f"[抽签系统] 🖼️ 使用随机背景: {os.path.basename(bg_path)}")
+            except Exception as _e_open:
+                print(f"[抽签系统] ⚠️ 背景图打开失败，改用黑底: {_e_open}")
+                img = None
+
+        if img is None:
+            # 【核心防呆】文件夹不存在 / 没图片 / 打开失败 → 纯黑底图
+            用黑底 = True
+            img = Image.new("RGB", (W, H), color="black")
+            print("[抽签系统] ⬛ 未找到可用签底图，使用纯黑底图")
+
         draw = ImageDraw.Draw(img)
-        
-        # 绘制边框（金色）
-        draw.rectangle([8, 8, img_width-8, img_height-8], outline='#ffaa44', width=3)
-        
-        # 标题
-        title = f"【{config['name']}】"
-        draw.text((img_width//2, 50), title, fill='#ffaa44', font=self.font_title, anchor='mm')
-        
+
+        def _写文字(xy, txt, fill, font, anchor=None):
+            """统一安全绘制：字体为空则直接跳过，任何绘制异常都不中断整体。"""
+            if font is None or not txt:
+                return
+            try:
+                if anchor:
+                    _写文字(xy, txt, fill=fill, font=font, anchor=anchor)
+                else:
+                    _写文字(xy, txt, fill=fill, font=font)
+            except Exception as _e_t:
+                print(f"[抽签系统] ⚠️ 文字绘制失败（跳过）: {_e_t}")
+
+        # ===== ② 黑底显眼提示（黄色）=====
+        y = MARGIN
+        if 用黑底:
+            _tip = "⚠️ 未找到签底图，已使用默认黑底"
+            _tf = self._安全字体("font_small")
+            try:
+                _写文字((W // 2, y), _tip, fill="yellow", font=_tf, anchor="ma")
+            except Exception:
+                _写文字((MARGIN, y), _tip, fill="yellow")
+            y += 50
+
+        # ===== ③ 金色外框 =====
+        try:
+            draw.rectangle([8, 8, W - 8, H - 8], outline="#ffaa44", width=3)
+        except Exception:
+            pass
+
+        # ===== ④ 标题 =====
+        _ft = self._安全字体("font_title")
+        try:
+            _写文字((W // 2, y), f"【{config['name']}】", fill="white", font=_ft, anchor="ma")
+        except Exception:
+            _写文字((MARGIN, y), f"【{config['name']}】", fill="white")
+        y += 60
+
         # 分割线
-        draw.line((80, 90, img_width-80, 90), fill='#ffaa44', width=1)
-        
-        # 用户信息（半透明白色）
-        draw.text((img_width//2, 125), f"抽签人: {user_name} ({user_id})", 
-                 fill='#dddddd', font=self.font_small, anchor='mm')
-        
-        # 抽签结果（大号字体）
-        draw.text((img_width//2, 200), result_name, fill=result_color, font=self.font_big, anchor='mm')
-        
-        # 签文解读
-        draw.text((img_width//2, 275), result_desc, fill='#eeeeee', font=self.font_normal, anchor='mm')
-        
-        # 评分条背景
-        bar_width = 400
-        bar_height = 25
-        bar_x = (img_width - bar_width) // 2
-        bar_y = 330
-        
-        # 背景条
-        draw.rectangle([bar_x, bar_y, bar_x+bar_width, bar_y+bar_height], fill='#333333')
-        # 填充条
-        fill_width = int(bar_width * score / 100)
-        draw.rectangle([bar_x, bar_y, bar_x+fill_width, bar_y+bar_height], fill=result_color)
-        
-        # 分数
-        draw.text((img_width//2, 375), f"运势值: {score}", fill='#ffaa44', font=self.font_small, anchor='mm')
-        
-        # 底部提示
-        draw.text((img_width//2, 420), f"抽签时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-                 fill='#aaaaaa', font=self.font_small, anchor='mm')
-        draw.text((img_width//2, 455), "✨ 今日运势，次日重置 ✨",
-                 fill='#888888', font=self.font_small, anchor='mm')
-        
-        # 保存图片
+        try:
+            draw.line((W // 2 - 150, y, W // 2 + 150, y), fill="#ffaa44", width=2)
+        except Exception:
+            pass
+        y += 40
+
+        # ===== ⑤ 日期 + 农历 + 纪念日 =====
+        _cal = self._取今日日历信息()
+        _fs = self._安全字体("font_small")
+        _fn = self._安全字体("font_normal")
+
+        if _cal.get("date"):
+            _line = f"📅 {_cal['date']}"
+            if _cal.get("lunar"):
+                _line += f"  农历 {_cal['lunar']}"
+            try:
+                _写文字((W // 2, y), _line, fill="white", font=_fs, anchor="ma")
+            except Exception:
+                _写文字((MARGIN, y), _line, fill="white")
+            y += 40
+
+        if _cal.get("memorial"):
+            _ml = f"🚩 今天是【{_cal['memorial']}】"
+            try:
+                _写文字((W // 2, y), _ml, fill="yellow", font=_fn, anchor="ma")
+            except Exception:
+                _写文字((MARGIN, y), _ml, fill="yellow")
+            y += 36
+            if _cal.get("note"):
+                try:
+                    _写文字((W // 2, y), _cal["note"], fill="white", font=_fs, anchor="ma")
+                except Exception:
+                    _写文字((MARGIN, y), _cal["note"], fill="white")
+                y += 36
+
+        y += 30
+
+        # ===== ⑥ 抽签人 =====
+        _u = f"抽签人: {user_name} ({user_id})"
+        try:
+            _写文字((W // 2, y), _u, fill="#dddddd", font=_fs, anchor="ma")
+        except Exception:
+            _写文字((MARGIN, y), _u, fill="#dddddd")
+        y += 60
+
+        # ===== ⑦ 抽签结果（大号白色）=====
+        _fb = self._安全字体("font_big")
+        try:
+            _写文字((W // 2, y), result_name, fill="white", font=_fb, anchor="ma")
+        except Exception:
+            _写文字((MARGIN, y), result_name, fill="white")
+        y += 80
+
+        # 结果下划线（保留原配色点缀）
+        try:
+            draw.line((W // 2 - 120, y, W // 2 + 120, y), fill=result_color, width=3)
+        except Exception:
+            pass
+        y += 45
+
+        # ===== ⑧ 签文（自动换行，防画出边界）=====
+        _wrap_width = max(10, (W - MARGIN * 2) // 22)   # 按 22px 字宽估算
+        _lines = textwrap.wrap(str(result_desc or ""), width=_wrap_width) or [""]
+        for _ln in _lines:
+            if y > H - 180:      # 超出安全区就截断，绝不画到边界外
+                print("[抽签系统] ⚠️ 签文过长，已截断")
+                break
+            try:
+                _写文字((W // 2, y), _ln, fill="white", font=_fn, anchor="ma")
+            except Exception:
+                _写文字((MARGIN, y), _ln, fill="white")
+            y += 38
+
+        y += 30
+
+        # ===== ⑨ 运势值进度条 =====
+        try:
+            _bw, _bh = 560, 28
+            _bx = (W - _bw) // 2
+            _by = min(y, H - 200)
+            draw.rectangle([_bx, _by, _bx + _bw, _by + _bh], fill="#333333")
+            _fw = int(_bw * max(0, min(int(score), 100)) / 100)
+            draw.rectangle([_bx, _by, _bx + _fw, _by + _bh], fill=result_color)
+            _写文字((W // 2, _by + _bh + 30), f"运势值: {score}", fill="white", font=_fs, anchor="ma")
+            y = _by + _bh + 80
+        except Exception as _e_bar:
+            print(f"[抽签系统] ⚠️ 进度条绘制失败（跳过）: {_e_bar}")
+
+        # ===== ⑩ 底部时间 =====
+        try:
+            _写文字((W // 2, H - 70), f"抽签时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+                      fill="#aaaaaa", font=_fs, anchor="ma")
+            _写文字((W // 2, H - 40), "✨ 今日运势，次日重置 ✨",
+                      fill="#888888", font=_fs, anchor="ma")
+        except Exception:
+            pass
+
+        # ===== 保存 =====
+        os.makedirs(self.temp_dir, exist_ok=True)
         filename = f"lottery_{lottery_type}_{user_id}_{int(time.time())}.png"
         filepath = os.path.join(self.temp_dir, filename)
         img.save(filepath, "PNG")
-        
+        print(f"[抽签系统] ✅ 图片已生成: {filepath}")
+
         return filepath, result_name, result_desc, score
-    
     def get_lottery_types(self) -> str:
         """获取可用抽签类型"""
         lines = ["【🎋 抽签系统】", ""]

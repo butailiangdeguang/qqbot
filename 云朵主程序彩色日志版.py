@@ -10277,31 +10277,35 @@ class MessageHandler:
                 img_path, result_name, result_desc, score = self.lottery.draw_lottery_image(
                     lottery_type, user_id, user_name
                 )
-                print(f"[抽签调试] draw_lottery_image 返回成功")
-                print(f"[抽签调试] img_path={img_path}, result_name={result_name}")
+                print(f"[抽签调试] draw_lottery_image 返回: img_path={img_path}, result={result_name}")
 
-                # 检查图片文件是否存在
-                if not os.path.exists(img_path):
-                    print(f"[抽签调试] ❌ 图片文件不存在: {img_path}")
-                    return self._create_reply(message_type, user_id, group_id, f"❌ 图片生成失败")
+                # 【极端降级】图片没生成出来 → 直接发纯文本签文
+                if not img_path or not os.path.exists(img_path):
+                    print(f"[抽签调试] ⚠️ 图片不可用，降级纯文本")
+                    return self._create_reply(message_type, user_id, group_id,
+                        f"⚠️ 图片生成失败，为您提供纯文本签文：\n\n"
+                        f"🎋 【{result_name}】\n{result_desc}\n✨ 运势值: {score}")
 
                 print(f"[抽签调试] ✅ 图片文件存在，准备发送")
-
-                # ===== 关键修复：用异步发送图片 =====
                 result = await self._send_help_image_async(
                     message_type, user_id, group_id, img_path
                 )
                 if result:
                     return result
-                
-                # ===== 关键：返回特殊标记，表示命令已处理 =====
                 return {"_handled": True}
 
             except Exception as e:
-                print(f"[抽签调试] ❌ 异常: {e}")
-                import traceback
-                traceback.print_exc()
-                return self._create_reply(message_type, user_id, group_id, f"❌ 抽签失败: {e}")
+                # 【极端降级】Pillow 报错 / 字体彻底失败 / 任何异常 → 纯文本签文
+                print(f"[抽签调试] ❌ 图片生成异常，降级纯文本: {_异常详情(e)}")
+                try:
+                    _rn, _rd, _sc = self.lottery._get_or_create_result(lottery_type, user_id)
+                    return self._create_reply(message_type, user_id, group_id,
+                        f"⚠️ 图片生成失败，为您提供纯文本签文：\n\n"
+                        f"🎋 【{_rn}】\n{_rd}\n✨ 运势值: {_sc}")
+                except Exception as _e2:
+                    print(f"[抽签调试] ❌ 纯文本降级也失败: {_异常详情(_e2)}")
+                    return self._create_reply(message_type, user_id, group_id,
+                        "❌ 抽签服务暂时不可用，请稍后再试~")
 
 
     # ========== 12. 绿茶语录（普通用户可用）==========
