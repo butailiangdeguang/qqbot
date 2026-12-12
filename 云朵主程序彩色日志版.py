@@ -4857,20 +4857,16 @@ async def _mp4含视频流(路径: str) -> tuple:
     return True, "无法判定轨道类型，保守放行"
 
 
-async def 发送视频(群openid: str, 触发事件id: str, mp4路径: str, 标题: str = "", user_id: str = "",
-                封面路径: str = "") -> bool:
-    """官方模式「三段式」发送 B站视频：文本 → 封面 → 视频。
+async def 发送视频(群openid: str, 触发事件id: str, mp4路径: str, 标题: str = "", user_id: str = "") -> bool:
+    """官方模式「两段式」发送 B站视频：文本提示 → 视频。
+
+    B站视频解析**不需要封面预览图**，只有点歌模块保留封面。
 
     msg_seq 规则（同一 msg_id 下必须严格递增，否则 40054005 消息被去重）：
-      ① 文本提示        → msg_seq=1（固定）
-      ② 封面图          → msg_seq=2（仅当封面成功）
-      ③ 视频            → 封面成功用 msg_seq=3；封面失败/跳过则降级用 msg_seq=2，
-                          避免序列号断层
+      ① 文本提示 → msg_seq=1
+      ② 视频     → msg_seq=2
 
-    封面必须有超时：`asyncio.wait_for(上传并发送封面, timeout=10.0)`，
-    超时或报错立刻捕获并强行跳过，绝不阻断视频发送。
-
-    临时文件（封面 + 视频）在 finally 里统一清理。
+    临时视频文件在 finally 里清理。
 
     返回 True 表示视频已成功发出。绝不抛异常。
     """
@@ -4880,7 +4876,6 @@ async def 发送视频(群openid: str, 触发事件id: str, mp4路径: str, 标�
     _gid = str(群openid or "").strip()
     _mid = str(触发事件id or "").strip()
     _path = str(mp4路径 or "").strip()
-    _cover = str(封面路径 or "").strip()
     _title = str(标题 or "").strip()
 
     if not _gid:
@@ -4927,89 +4922,49 @@ async def 发送视频(群openid: str, 触发事件id: str, mp4路径: str, 标�
     except Exception as _e_probe:
         print(f"[B站发送] ⚠️ 视频流检测异常（保守放行）: {_异常详情(_e_probe)}")
 
-    _seq = 0
-    _封面已发 = False
-
     try:
         # ============================================================
         # ① 文本提示：msg_seq=1
         # ============================================================
         if _mid:
-            _seq = 1
             try:
                 _ok1, _err1 = await _oba.发送群消息_显式seq(
-                    _gid, _mid, _seq, msg_type=0,
+                    _gid, _mid, 1, msg_type=0,
                     content="✅ 视频下载好了，请查收~" + (f"《{_title}》" if _title else ""))
-                print(f"[B站发送] {'✅' if _ok1 else '⚠️'} ① 文本提示 seq={_seq}: {_err1 or 'OK'}")
+                print(f"[B站发送] {'✅' if _ok1 else '⚠️'} ① 文本提示 seq=1: {_err1 or 'OK'}")
             except Exception as _e1:
                 print(f"[B站发送] ⚠️ ① 文本提示异常: {_异常详情(_e1)}")
         else:
             print("[B站发送] ⚠️ 无 msg_id，跳过文本提示（禁止主动消息）")
 
         # ============================================================
-        # ② 封面图：msg_seq=2，10 秒硬超时，失败强行跳过
+        # ② 视频：msg_seq=2
         # ============================================================
-        if _cover and _os.path.exists(_cover) and _mid:
-            async def _发封面():
-                with open(_cover, "rb") as _cf:
-                    _cdata = _cf.read()
-                _cf_name = _os.path.basename(_cover) or "cover.jpg"
-                _cfi = await _oba.upload_image_official_group(_gid, _cdata, _cf_name)
-                if not _cfi:
-                    raise RuntimeError("封面上传未返回 file_info")
-                _s2 = _seq + 1
-                _ok2, _err2 = await _oba.发送群消息_显式seq(
-                    _gid, _mid, _s2, msg_type=7, file_info=_cfi)
-                if not _ok2:
-                    raise RuntimeError(f"封面消息发送失败: {_err2}")
-                return _s2
-
-            try:
-                print(f"[B站发送] 🖼️ ② 发送封面: {_os.path.basename(_cover)} (10s 超时)")
-                _used = await asyncio.wait_for(_发封面(), timeout=10.0)
-                _封面已发 = True
-                _seq = _used
-                print(f"[B站发送] ✅ ② 封面已发送 seq={_seq}")
-            except asyncio.TimeoutError:
-                print("[B站发送] ⏱️ ② 封面超时（10s），强行跳过，不影响视频发送")
-            except Exception as _e2:
-                print(f"[B站发送] ⚠️ ② 封面发送失败，强行跳过: {_异常详情(_e2)}")
-        elif _cover:
-            print(f"[B站发送] ℹ️ 封面不存在或无 msg_id，跳过: {_cover}")
-
-        # ============================================================
-        # ③ 视频：封面成功 → seq=3；封面失败 → 降级 seq=2（避免断层）
-        # ============================================================
-        _seq += 1
         with open(_path, "rb") as _f:
             _data = _f.read()
         _fname = _os.path.basename(_path)
-        print(f"[B站发送] 📤 ③ 上传视频: {_fname} ({_size_mb:.2f} MB) "
-              f"msg_id={_mid[:24] if _mid else '-'} msg_seq={_seq}")
+        print(f"[B站发送] 📤 ② 上传视频: {_fname} ({_size_mb:.2f} MB) "
+              f"msg_id={_mid[:24] if _mid else '-'} msg_seq=2")
         _ok, _err = await _oba.send_video_official_group(
-            _gid, _data, _fname, msg_id=(_mid or None), msg_seq=_seq)
+            _gid, _data, _fname, msg_id=(_mid or None), msg_seq=2)
         if _ok:
-            print(f"[B站发送] ✅ ③ 视频发送成功 seq={_seq} "
-                  f"(封面{'已发' if _封面已发 else '跳过'})")
+            print(f"[B站发送] ✅ ② 视频发送成功 seq=2")
             return True
-        print(f"[B站发送] ❌ ③ 视频发送失败 seq={_seq}: {_err}")
+        print(f"[B站发送] ❌ ② 视频发送失败 seq=2: {_err}")
         return False
     except Exception as _e:
         print(f"[B站发送] ❌ 视频发送异常: {_异常详情(_e)}")
         return False
     finally:
         # ============================================================
-        # 清理：封面 + 视频，无论成功失败都删
+        # 清理：临时视频文件，无论成功失败都删
         # ============================================================
-        for _p in {_path, _cover}:
-            if not _p:
-                continue
-            try:
-                if _os.path.exists(_p):
-                    _os.remove(_p)
-                    print(f"[B站发送] 🧹 已清理: {_p}")
-            except Exception as _e_del:
-                print(f"[B站发送] ⚠️ 清理失败 {_p}: {_异常详情(_e_del)}")
+        try:
+            if _path and _os.path.exists(_path):
+                _os.remove(_path)
+                print(f"[B站发送] 🧹 已清理: {_path}")
+        except Exception as _e_del:
+            print(f"[B站发送] ⚠️ 清理失败 {_path}: {_异常详情(_e_del)}")
 
 class MessageHandler:
     def __init__(self):
@@ -12585,39 +12540,6 @@ class MessageHandler:
                 for _k in _expired:
                     del self._bili_dedup[_k]
 
-            # ===== 封面下载到本地（不直接发，交给三段式发送统一处理 seq + 超时） =====
-            _cover_local = ""
-            if cover:
-                try:
-                    import aiohttp as _ah_cover
-                    _cdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "temp_video")
-                    os.makedirs(_cdir, exist_ok=True)
-                    _cext = ".jpg"
-                    _clow = str(cover).lower().split("?")[0]
-                    for _e in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
-                        if _clow.endswith(_e):
-                            _cext = _e
-                            break
-                    _cpath = os.path.join(_cdir, f"{bvid_early or 'cover'}_cover{_cext}")
-                    async with _ah_cover.ClientSession() as _cs:
-                        async with _cs.get(
-                            cover,
-                            headers={"User-Agent": "Mozilla/5.0",
-                                     "Referer": "https://www.bilibili.com/"},
-                            timeout=_ah_cover.ClientTimeout(total=15, connect=8),
-                        ) as _cr:
-                            if _cr.status == 200:
-                                _cbytes = await _cr.read()
-                                if _cbytes:
-                                    with open(_cpath, "wb") as _cf:
-                                        _cf.write(_cbytes)
-                                    _cover_local = _cpath
-                                    print(f"[B站解析] 🖼️ 封面已下载: {_cpath} ({len(_cbytes)} bytes)")
-                            else:
-                                print(f"[B站解析] ⚠️ 封面下载 HTTP {_cr.status}")
-                except Exception as _e_cover:
-                    print(f"[B站解析] ⚠️ 封面下载异常（将无封面发送）: {_异常详情(_e_cover)}")
-
             # ===== 时长限制 =====
             if duration > 1200:
                 print(f"[B站解析] ⏱️ 断点5-时长超20分钟只发链接: {duration}s")
@@ -12661,8 +12583,6 @@ class MessageHandler:
                 # 原事件 msg_id（被动消息回复必须用）
                 "_orig_msg_id": _mid,
                 "_orig_group_openid": _g_open,
-                # 封面本地路径（_bili_auto_parse 已下载；_bili_pick 通过 entry 取用）
-                "_cover_local": _cover_local,
             }
 
             async def auto_video_task():
@@ -12704,84 +12624,6 @@ class MessageHandler:
                 print(f"[B站解析] ⛔ 无 msg_id，禁止发送主动兜底消息（控制台报错如上）")
             return None
 
-
-    async def _bili_send_cover(self, group_id, user_id, cover_url, msg_id: str = "", group_openid: str = ""):
-        """发送视频封面（强制容错：失败只打日志，绝不阻断后续）"""
-        try:
-            if not cover_url:
-                return False
-            cover_cq = f"[CQ:image,file={cover_url}]"
-            if hasattr(self, "_official_mode") and self._official_mode:
-                # 官方模式：通过官方富媒体上传图片
-                import official_bot_adapter
-                _cache = getattr(self, "_official_group_openid_cache", {}) or {}
-                gopen = _cache.get(str(group_id)) or official_bot_adapter.group_id_map.get(str(group_id))
-                gmsg_id = official_bot_adapter.get_group_msg_id(int(group_id))
-                if gopen:
-                    # ===== 下载封面到本地临时文件 → 直接走官方富媒体上传 =====
-                    # 【修复】原先把图片转成 [CQ:image,file=base64://...] 字符串，
-                    #        send_message_official 只认 data:image / 本地路径，
-                    #        base64:// 被当成路径去查 → 报"图片不存在"。
-                    #        官方接口本就需要文件流，落盘后传真实路径即可。
-                    import aiohttp
-                    import tempfile
-                    _tmp_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                            "data", "temp_video")
-                    try:
-                        os.makedirs(_tmp_dir, exist_ok=True)
-                    except Exception:
-                        _tmp_dir = tempfile.gettempdir()
-                    _ext = ".jpg"
-                    _low = str(cover_url).lower().split("?")[0]
-                    for _e in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
-                        if _low.endswith(_e):
-                            _ext = _e
-                            break
-                    _cover_file = os.path.join(
-                        _tmp_dir, f"_cover_{group_id}_{int(time.time() * 1000)}{_ext}")
-                    _img_ok = False
-                    try:
-                        async with aiohttp.ClientSession() as _sess:
-                            async with _sess.get(
-                                cover_url,
-                                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"},
-                                timeout=aiohttp.ClientTimeout(total=20, connect=8),
-                            ) as _r:
-                                if _r.status == 200:
-                                    _img = await _r.read()
-                                    if _img:
-                                        with open(_cover_file, "wb") as _f:
-                                            _f.write(_img)
-                                        _img_ok = True
-                                        print(f"[B站视频] 🖼️ 封面已落盘: {_cover_file} ({len(_img)} bytes)")
-                                else:
-                                    print(f"[B站视频] ⚠️ 封面下载 HTTP {_r.status}")
-                    except Exception as _e_dl:
-                        print(f"[B站视频] ⚠️ 封面下载异常: {_异常详情(_e_dl)}")
-
-                    if _img_ok:
-                        # 传真实本地路径，由 send_message_official 读取文件流上传素材拿 file_info
-                        await official_bot_adapter.send_message_official(
-                            f"[CQ:image,file=file:///{os.path.abspath(_cover_file).replace(chr(92), '/')}]",
-                            group_openid=gopen, official_msg_id=gmsg_id,
-                        )
-                        print(f"[B站视频] 🖼️ 官方模式封面已发送")
-                        try:
-                            os.remove(_cover_file)
-                            print(f"[B站视频] 🧹 已清理封面临时文件")
-                        except Exception:
-                            pass
-                    else:
-                        print(f"[B站视频] ⚠️ 封面未能下载，跳过")
-                else:
-                    print(f"[B站视频] ⚠️ 官方模式缺 group_openid，封面发送跳过")
-            else:
-                # OneBot 模式：CQ 码直发
-                self._bili_send_bg(group_id, user_id, cover_cq, msg_id=msg_id, group_openid=gopen)
-            return True
-        except Exception as e:
-            print(f"[B站视频] ⚠️ 封面发送失败（已忽略，不阻断）: {e}")
-            return False
 
     async def _resolve_b23_shortlink(self, url: str) -> Optional[str]:
         """解析 B站短链（b23.tv / bili2233.cn / bili22.cn 等）→ 真实 BV/av 视频链接。
@@ -13135,14 +12977,7 @@ class MessageHandler:
                 print(f"[B站视频] 发送视频，模式: {'官方' if is_official else 'OneBot'} path={mp4_path}")
 
                 if is_official and _g_open:
-                    # 【修复】封面路径从 entry 取（_cover_local 是 _bili_auto_parse 的局部变量，
-                    #        在 _bili_pick / download_task 里不可见 → 曾报 name '_cover_local' is not defined）
-                    _cover_for_send = str(entry.get("_cover_local") or "").strip()
-                    if _cover_for_send and not os.path.exists(_cover_for_send):
-                        print(f"[B站视频] ⚠️ 封面文件已不存在，跳过封面: {_cover_for_send}")
-                        _cover_for_send = ""
-                    _ok = await 发送视频(_g_open, _orig_mid, mp4_path, str(title), str(user_id),
-                                     封面路径=_cover_for_send)
+                    _ok = await 发送视频(_g_open, _orig_mid, mp4_path, str(title), str(user_id))
                     if not _ok:
                         print(f"[B站视频] ❌ 官方发送视频失败（上传已内部重试3次），降级发链接: {mp4_path}")
                         # 【兜底】视频实在发不出去，至少把链接给用户，别让人干等
@@ -17332,7 +17167,7 @@ async def 转码为mp3(输入路径: str, 输出目录: str = None) -> str:
 
 
 async def 发送点歌结果(群openid: str, 触发事件id: str, 歌曲信息: dict) -> bool:
-    """【点歌结果发送】主发语音条，失败自动降级为 MP3 文件（双保险）。
+    """【点歌结果三段式发送】文本 → 封面图 → 语音条（失败降级 MP3 文件）。
 
     官方被动消息规则（/v2/groups/{group_openid}/messages）：
       · 同一 msg_id（或 event_id）60 分钟内可多次回复
@@ -17341,33 +17176,34 @@ async def 发送点歌结果(群openid: str, 触发事件id: str, 歌曲信息: 
 
     参数：
       群openid   ：真实 group_openid
-      触发事件id ：触发点歌的原始消息 id（events[0].id 或 message_id）
+      触发事件id ：触发点歌的原始消息 id
       歌曲信息   ：{
           "title": 歌名,
           "artist": 歌手（可选）,
-          "cover_path": 封面本地路径（可选）,
-          "audio_path": 音频本地路径（必须，m4a/mp3/silk）,
-          "duration": 时长秒（可选）
+          "cover_path": 封面本地路径 BVxxx_cover.jpg（可选）,
+          "audio_path": 音频本地路径（必须，m4a/mp3）,
       }
 
     发送顺序：
       msg_seq=1 → 文本「☁️ 正在发送歌曲...」
-      msg_seq=2 → 封面图（富媒体；无封面则跳过，seq 不占用）
+      msg_seq=2 → 封面图（本地文件路径直接上传素材拿 file_info；10s 超时，失败不占号）
       msg_seq=3 → 语音条（file_type=3）
-      失败则降级 → msg_seq=4 → MP3 群文件（file_type=4），msg_type=7 富媒体发送
+      语音失败 → 降级 MP3 群文件（file_type=4，msg_type=7），seq 顺延
+
+    临时文件（音频 + mp3 + 封面）在 finally 里统一清理。
 
     返回 True 表示语音或 MP3 至少有一项发送成功。
     """
     import asyncio as _as
+    import os as _os
     import official_bot_adapter as _oba
 
     _gid = str(群openid or "").strip()
     _mid = str(触发事件id or "").strip()
     _info = 歌曲信息 or {}
     _title = str(_info.get("title") or "未知歌曲")
-    _artist = str(_info.get("artist") or "")
-    _cover = _info.get("cover_path") or ""
-    _audio = _info.get("audio_path") or ""
+    _cover = str(_info.get("cover_path") or "").strip()
+    _audio = str(_info.get("audio_path") or "").strip()
 
     if not _gid:
         print("[点歌] ❌ 缺少 group_openid")
@@ -17377,200 +17213,208 @@ async def 发送点歌结果(群openid: str, 触发事件id: str, 歌曲信息: 
 
     print(f"[点歌] 🎬 开始发送: 群={_gid[:12]}... msg_id={_mid[:24] if _mid else '-'} 歌曲={_title}")
 
-    # ===== msg_seq 统一计数器（本函数内严格递增）=====
     _seq = 0
-    async def _下一条():
-        nonlocal _seq
-        _seq += 1
-        return _seq
-
     _语音成功 = False
     _文件成功 = False
+    _封面已发 = False
     _mp3_path = ""
 
-    # ---------- ① 文本提示：msg_seq=1 ----------
     try:
-        _s1 = await _下一条()
-        _ok1, _err1 = await _oba.发送群消息_显式seq(
-            _gid, _mid, _s1, msg_type=0,
-            content="☁️ 正在发送歌曲...")
-        print(f"[点歌] {'✅' if _ok1 else '⚠️'} ① 文本提示 (seq={_s1}): {_err1 or 'OK'}")
-    except Exception as _e1:
-        print(f"[点歌] ⚠️ ① 文本提示异常: {_异常详情(_e1)}")
-
-    # ---------- ② 封面图：msg_seq=2（10s 硬超时，失败不占号、不阻塞语音） ----------
-    _封面已发 = False
-    if _cover and os.path.exists(_cover):
-        async def _发封面():
-            with open(_cover, "rb") as _f:
-                _cover_data = _f.read()
-            _cover_name = os.path.basename(_cover) or "cover.jpg"
-            _cover_fi = await _oba.upload_image_official_group(_gid, _cover_data, _cover_name)
-            if not _cover_fi:
-                raise RuntimeError("封面上传未返回 file_info")
-            _s2 = _seq + 1
-            _ok2, _err2 = await _oba.发送群消息_显式seq(
-                _gid, _mid, _s2, msg_type=7, file_info=_cover_fi)
-            if not _ok2:
-                raise RuntimeError(f"封面消息发送失败: {_err2}")
-            return _s2
-
+        # ============================================================
+        # ① 文本提示：msg_seq=1
+        # ============================================================
         try:
-            print(f"[点歌] 🖼️ ② 发送封面: {os.path.basename(_cover)} (10s 超时)")
-            _s2_used = await _as.wait_for(_发封面(), timeout=10.0)
-            _封面已发 = True
-            _seq = _s2_used
-            print(f"[点歌] ✅ ② 封面已发送 (seq={_seq})")
-        except _as.TimeoutError:
-            print("[点歌] ⏱️ ② 封面超时（10s），跳过封面直接发音频")
-            # 超时不占号 → 语音仍用 seq=2
+            _seq = 1
+            _ok1, _err1 = await _oba.发送群消息_显式seq(
+                _gid, _mid, _seq, msg_type=0, content="☁️ 正在发送歌曲...")
+            print(f"[点歌] {'✅' if _ok1 else '⚠️'} ① 文本提示 seq={_seq}: {_err1 or 'OK'}")
+        except Exception as _e1:
+            print(f"[点歌] ⚠️ ① 文本提示异常: {_异常详情(_e1)}")
+
+        # ============================================================
+        # ② 封面图：msg_seq=2
+        #    必须用本地文件路径 → 官方素材上传拿 file_info（绝不转 base64）
+        #    10 秒硬超时，超时或被拒立刻跳过，不占用 seq 号
+        # ============================================================
+        if _cover and _os.path.exists(_cover) and _mid:
+            async def _发封面():
+                # 直接读取本地 jpg 文件流
+                with open(_cover, "rb") as _cf:
+                    _cdata = _cf.read()
+                if not _cdata:
+                    raise RuntimeError("封面文件为空")
+                _cf_name = _os.path.basename(_cover) or "cover.jpg"
+                # 走官方素材上传接口拿 file_info
+                _cfi = await _oba.upload_image_official_group(_gid, _cdata, _cf_name)
+                if not _cfi:
+                    raise RuntimeError("封面上传未返回 file_info")
+                _next = _seq + 1
+                _ok2, _err2 = await _oba.发送群消息_显式seq(
+                    _gid, _mid, _next, msg_type=7, file_info=_cfi)
+                if not _ok2:
+                    raise RuntimeError(f"封面消息发送失败: {_err2}")
+                return _next
+
             try:
-                _sq_c = _seq + 1
-                _ok_c, _err_c = await _oba.发送群消息_显式seq(
-                    _gid, _mid, _sq_c, msg_type=0, content="☁️ 封面加载失败，直接发送音频")
-                if _ok_c:
-                    _seq = _sq_c
-                    print(f"[点歌] ✅ 已提示封面失败 (seq={_seq})")
-            except Exception as _e_c:
-                print(f"[点歌] ⚠️ 封面失败提示发送异常: {_异常详情(_e_c)}")
-        except Exception as _e2:
-            print(f"[点歌] ⚠️ ② 封面发送失败，跳过封面直接发音频: {_异常详情(_e2)}")
-            try:
-                _sq_c2 = _seq + 1
-                _ok_c2, _ = await _oba.发送群消息_显式seq(
-                    _gid, _mid, _sq_c2, msg_type=0, content="☁️ 封面加载失败，直接发送音频")
-                if _ok_c2:
-                    _seq = _sq_c2
-            except Exception:
-                pass
-    else:
-        print("[点歌] ℹ️ 无封面或封面不存在，跳过封面（seq 顺延）")
-
-    # ---------- 音频文件检查 + 预先生成 MP3 兜底 ----------
-    if not _audio or not os.path.exists(_audio):
-        print(f"[点歌] ❌ 音频文件不存在: {_audio}")
-        try:
-            _sx = await _下一条()
-            await _oba.发送群消息_显式seq(
-                _gid, _mid, _sx, msg_type=0,
-                content=f"❌ 《{_title}》提取失败，请稍后再试~")
-        except Exception:
-            pass
-        return False
-
-    # 立刻转出 mp3 兜底底牌（失败不影响主流程，只是没有兜底）
-    try:
-        _mp3_path = await 转码为mp3(_audio)
-        if _mp3_path:
-            print(f"[点歌] 🎧 MP3 兜底就绪: {_mp3_path}")
-        else:
-            print("[点歌] ⚠️ MP3 兜底生成失败，语音失败时将只能回文本")
-    except Exception as _e_mp3:
-        print(f"[点歌] ⚠️ MP3 兜底异常: {_异常详情(_e_mp3)}")
-        _mp3_path = ""
-
-    # ---------- ③ 主发语音条：file_type=3 ----------
-    _voice_err = ""
-    try:
-        with open(_audio, "rb") as _f:
-            _audio_data = _f.read()
-        _audio_name = os.path.basename(_audio) or "song.m4a"
-        print(f"[点歌] 🎵 音频大小: {len(_audio_data)} bytes, 上传语音(file_type=3)")
-
-        _audio_fi = await _as.wait_for(
-            _oba.upload_voice_official_group(_gid, _audio_data, _audio_name),
-            timeout=120)
-
-        if _audio_fi:
-            _s3 = await _下一条()
-            _ok3, _err3 = await _oba.发送群消息_显式seq(
-                _gid, _mid, _s3, msg_type=7, file_info=_audio_fi)
-            if _ok3:
-                _语音成功 = True
-                print(f"[点歌] ✅ ③ 语音条已发送 (seq={_s3})")
-            else:
-                _voice_err = str(_err3 or "")
-                print(f"[点歌] ❌ ③ 语音条发送失败: {_voice_err}")
-        else:
-            _voice_err = "语音上传返回空 file_info"
-            print("[点歌] ❌ ③ 语音上传失败（file_info 为空）")
-    except _as.TimeoutError:
-        _voice_err = "语音上传超时(120s)"
-        print("[点歌] ⏱️ ③ 语音上传超时")
-    except Exception as _e3:
-        _voice_err = _异常详情(_e3)
-        print(f"[点歌] ❌ ③ 语音处理异常: {_voice_err}")
-
-    # ---------- ④ 降级兜底：上传 MP3 当群文件发送 ----------
-    if not _语音成功:
-        # 识别常见失败原因（40093013 = 语音时长超限）
-        if "40093013" in _voice_err:
-            print(f"[点歌] ⚠️ 语音时长超限(40093013)，走文件降级: {_voice_err[:120]}")
-        print("\033[93m⚠️ 语音发送失败，自动降级为 MP3 文件发送\033[0m")
-
-        if not _mp3_path or not os.path.exists(_mp3_path):
-            print("[点歌] ❌ 无可用 MP3 兜底，改为发送文本提示")
-            try:
-                _sf = await _下一条()
-                await _oba.发送群消息_显式seq(
-                    _gid, _mid, _sf, msg_type=0,
-                    content=f"❌ 《{_title}》语音发送失败，且无法生成 MP3 兜底，请稍后再试~")
-            except Exception:
-                pass
-        else:
-            try:
-                with open(_mp3_path, "rb") as _f:
-                    _mp3_data = _f.read()
-                _mp3_name = os.path.basename(_mp3_path) or "song.mp3"
-                print(f"[点歌] 📦 MP3 大小: {len(_mp3_data)} bytes, 上传群文件(file_type=4)")
-
-                _mp3_fi = await _as.wait_for(
-                    _oba.upload_file_official_group(_gid, _mp3_data, _mp3_name),
-                    timeout=180)
-
-                if _mp3_fi:
-                    # 降级消息：seq 继续递增（seq=3 已占用 → 这里拿 seq=4）
-                    _s4 = await _下一条()
-                    _ok4, _err4 = await _oba.发送群消息_显式seq(
-                        _gid, _mid, _s4, msg_type=7, file_info=_mp3_fi)
-                    if _ok4:
-                        _文件成功 = True
-                        print(f"[点歌] ✅ ④ MP3 文件已发送 (seq={_s4})")
-                    else:
-                        print(f"[点歌] ❌ ④ MP3 文件发送失败 (seq={_s4}): {_err4}")
-                else:
-                    print("[点歌] ❌ ④ MP3 群文件上传失败")
+                print(f"[点歌] 🖼️ ② 上传并发送封面: {_os.path.basename(_cover)} (10s 超时)")
+                _used = await _as.wait_for(_发封面(), timeout=10.0)
+                _封面已发 = True
+                _seq = _used
+                print(f"[点歌] ✅ ② 封面已发送 seq={_seq}")
             except _as.TimeoutError:
-                print("[点歌] ⏱️ ④ MP3 上传超时(180s)")
-            except Exception as _e4:
-                print(f"[点歌] ❌ ④ MP3 降级异常: {_异常详情(_e4)}")
+                print("[点歌] ⏱️ ② 封面超时（10s），跳过封面直接发音频")
+                await _封面失败提示(_gid, _mid, _seq)
+                _seq += 1
+            except Exception as _e2:
+                print(f"[点歌] ⚠️ ② 封面失败，跳过直接发音频: {_异常详情(_e2)}")
+                await _封面失败提示(_gid, _mid, _seq)
+                _seq += 1
+        else:
+            print(f"[点歌] ℹ️ 无封面或文件不存在，跳过封面: {_cover or '（空）'}")
 
-            # 兜底也失败 → 至少回一句文本，别让用户干等
-            if not _文件成功:
+        # ============================================================
+        # ③ 音频检查 + 预生成 MP3 兜底
+        # ============================================================
+        if not _audio or not _os.path.exists(_audio):
+            print(f"[点歌] ❌ 音频文件不存在: {_audio}")
+            try:
+                _seq += 1
+                await _oba.发送群消息_显式seq(
+                    _gid, _mid, _seq, msg_type=0,
+                    content=f"❌ 《{_title}》提取失败，请稍后再试~")
+            except Exception:
+                pass
+            return False
+
+        try:
+            _mp3_path = await 转码为mp3(_audio)
+            print(f"[点歌] 🎧 MP3 兜底{'就绪: ' + _mp3_path if _mp3_path else '生成失败'}")
+        except Exception as _e_mp3:
+            print(f"[点歌] ⚠️ MP3 兜底异常: {_异常详情(_e_mp3)}")
+            _mp3_path = ""
+
+        # ============================================================
+        # ④ 主发语音条：msg_seq=3（file_type=3）
+        # ============================================================
+        _voice_err = ""
+        try:
+            with open(_audio, "rb") as _vf:
+                _audio_data = _vf.read()
+            _audio_name = _os.path.basename(_audio) or "song.m4a"
+            print(f"[点歌] 🎵 音频 {len(_audio_data)} bytes，上传语音(file_type=3)")
+
+            _audio_fi = await _as.wait_for(
+                _oba.upload_voice_official_group(_gid, _audio_data, _audio_name),
+                timeout=120)
+
+            if _audio_fi:
+                _seq += 1
+                _ok3, _err3 = await _oba.发送群消息_显式seq(
+                    _gid, _mid, _seq, msg_type=7, file_info=_audio_fi)
+                if _ok3:
+                    _语音成功 = True
+                    print(f"[点歌] ✅ ④ 语音条已发送 seq={_seq}")
+                else:
+                    _voice_err = str(_err3 or "")
+                    print(f"[点歌] ❌ ④ 语音条发送失败 seq={_seq}: {_voice_err}")
+            else:
+                _voice_err = "语音上传返回空 file_info"
+                print("[点歌] ❌ ④ 语音上传失败（file_info 为空）")
+        except _as.TimeoutError:
+            _voice_err = "语音上传超时(120s)"
+            print("[点歌] ⏱️ ④ 语音上传超时")
+        except Exception as _e3:
+            _voice_err = _异常详情(_e3)
+            print(f"[点歌] ❌ ④ 语音处理异常: {_voice_err}")
+
+        # ============================================================
+        # ⑤ 降级：语音失败 → MP3 群文件（file_type=4）
+        # ============================================================
+        if not _语音成功:
+            if "40093013" in _voice_err:
+                print(f"[点歌] ⚠️ 语音时长超限(40093013)，走文件降级")
+            print("\033[93m⚠️ 语音发送失败，自动降级为 MP3 文件发送\033[0m")
+
+            if not _mp3_path or not _os.path.exists(_mp3_path):
+                print("[点歌] ❌ 无可用 MP3 兜底，改为发送文本提示")
                 try:
-                    _sf2 = await _下一条()
+                    _seq += 1
                     await _oba.发送群消息_显式seq(
-                        _gid, _mid, _sf2, msg_type=0,
-                        content=f"❌ 《{_title}》语音与文件均发送失败，请稍后再试~")
+                        _gid, _mid, _seq, msg_type=0,
+                        content=f"❌ 《{_title}》语音发送失败，且无法生成 MP3 兜底，请稍后再试~")
                 except Exception:
                     pass
+            else:
+                try:
+                    with open(_mp3_path, "rb") as _mf:
+                        _mp3_data = _mf.read()
+                    _mp3_name = _os.path.basename(_mp3_path) or "song.mp3"
+                    print(f"[点歌] 📦 MP3 {len(_mp3_data)} bytes，上传群文件(file_type=4)")
 
-    # ---------- ⑤ 清理临时文件（音频 + mp3 + 封面 全删） ----------
-    for _p in {_audio, _mp3_path, _cover}:
-        if not _p:
-            continue
-        try:
-            if os.path.exists(_p):
-                os.remove(_p)
-                print(f"[点歌] 🧹 已清理: {_p}")
-        except Exception as _e_del:
-            print(f"[点歌] ⚠️ 清理失败 {_p}: {_异常详情(_e_del)}")
+                    _mp3_fi = await _as.wait_for(
+                        _oba.upload_file_official_group(_gid, _mp3_data, _mp3_name),
+                        timeout=180)
+
+                    if _mp3_fi:
+                        _seq += 1
+                        _ok4, _err4 = await _oba.发送群消息_显式seq(
+                            _gid, _mid, _seq, msg_type=7, file_info=_mp3_fi)
+                        if _ok4:
+                            _文件成功 = True
+                            print(f"[点歌] ✅ ⑤ MP3 文件已发送 seq={_seq}")
+                        else:
+                            print(f"[点歌] ❌ ⑤ MP3 文件发送失败 seq={_seq}: {_err4}")
+                    else:
+                        print("[点歌] ❌ ⑤ MP3 群文件上传失败")
+                except _as.TimeoutError:
+                    print("[点歌] ⏱️ ⑤ MP3 上传超时(180s)")
+                except Exception as _e4:
+                    print(f"[点歌] ❌ ⑤ MP3 降级异常: {_异常详情(_e4)}")
+
+                if not _文件成功:
+                    try:
+                        _seq += 1
+                        await _oba.发送群消息_显式seq(
+                            _gid, _mid, _seq, msg_type=0,
+                            content=f"❌ 《{_title}》语音与文件均发送失败，请稍后再试~")
+                    except Exception:
+                        pass
+    except Exception as _e_top:
+        print(f"[点歌] ❌ 发送流程异常: {_异常详情(_e_top)}")
+    finally:
+        # ============================================================
+        # 清理：音频 + mp3 + 封面，无论成功失败都删
+        # ============================================================
+        for _p in {_audio, _mp3_path, _cover}:
+            if not _p:
+                continue
+            try:
+                if _os.path.exists(_p):
+                    _os.remove(_p)
+                    print(f"[点歌] 🧹 已清理: {_p}")
+            except Exception as _e_del:
+                print(f"[点歌] ⚠️ 清理失败 {_p}: {_异常详情(_e_del)}")
 
     print(f"[点歌] 📊 发送完成: 封面={'成功' if _封面已发 else '跳过'} "
           f"语音={'成功' if _语音成功 else '失败'} "
           f"MP3文件={'成功' if _文件成功 else ('未尝试' if _语音成功 else '失败')} "
           f"共使用 {_seq} 个 msg_seq")
     return _语音成功 or _文件成功
+
+
+async def _封面失败提示(群openid: str, msg_id: str, 当前seq: int) -> None:
+    """点歌封面失败时补发一句提示（不抛出）。"""
+    try:
+        import official_bot_adapter as _oba
+        if not 群openid or not msg_id:
+            return
+        _ok, _err = await _oba.发送群消息_显式seq(
+            群openid, msg_id, 当前seq + 1, msg_type=0,
+            content="☁️ 封面加载失败，直接发送音频")
+        if _ok:
+            print(f"[点歌] ✅ 已提示封面失败 seq={当前seq + 1}")
+    except Exception as _e:
+        print(f"[点歌] ⚠️ 封面失败提示异常: {_异常详情(_e)}")
 
 async def send_message_official(message: str, user_openid=None, group_openid=None, official_msg_id=None,
                                 channel_id=None, markdown=None, bypass_check: bool = False):
