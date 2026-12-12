@@ -2,7 +2,7 @@
 
 import random
 import sys
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 import os
 import json
 import time
@@ -322,9 +322,24 @@ class LotterySystem:
         if bg_path and os.path.exists(bg_path):
             try:
                 with Image.open(bg_path) as _bg:
+                    # 【等比例缩放 + 居中裁剪】等价 CSS object-fit: cover，绝不拉伸变形
                     _bg = _bg.convert("RGB")
-                    _bg = _bg.resize((W, H), Image.Resampling.LANCZOS)
-                    img = _bg.copy()
+                    _ow, _oh = _bg.size
+                    if _ow <= 0 or _oh <= 0:
+                        raise ValueError(f"背景图尺寸异常: {_ow}x{_oh}")
+                    try:
+                        img = ImageOps.fit(_bg, (W, H), method=Image.Resampling.LANCZOS,
+                                           centering=(0.5, 0.5))
+                    except Exception as _e_fit:
+                        # 兜底：手算等比缩放后居中裁剪（不依赖 ImageOps）
+                        print(f"[抽签系统] ⚠️ ImageOps.fit 失败，改用手工等比裁剪: {_e_fit}")
+                        _scale = max(W / _ow, H / _oh)
+                        _nw, _nh = max(1, int(_ow * _scale + 0.5)), max(1, int(_oh * _scale + 0.5))
+                        _tmp = _bg.resize((_nw, _nh), Image.Resampling.LANCZOS)
+                        _left = max(0, (_nw - W) // 2)
+                        _top = max(0, (_nh - H) // 2)
+                        img = _tmp.crop((_left, _top, _left + W, _top + H))
+                    print(f"[抽签系统] 🖼️ 背景 {_ow}x{_oh} → 等比裁剪 {W}x{H}")
                 # 半透明遮罩，保证白字可读
                 _ov = Image.new("RGBA", (W, H), (0, 0, 0, 130))
                 img = Image.alpha_composite(img.convert("RGBA"), _ov).convert("RGB")
@@ -342,14 +357,17 @@ class LotterySystem:
         draw = ImageDraw.Draw(img)
 
         def _写文字(xy, txt, fill, font, anchor=None):
-            """统一安全绘制：字体为空则直接跳过，任何绘制异常都不中断整体。"""
+            """统一安全绘制：字体为空则直接跳过，任何绘制异常都不中断整体。
+
+            ⚠️ 内部必须调用 draw.text，绝不能调用 _写文字 自己（否则无限递归）。
+            """
             if font is None or not txt:
                 return
             try:
                 if anchor:
-                    _写文字(xy, txt, fill=fill, font=font, anchor=anchor)
+                    draw.text(xy, txt, fill=fill, font=font, anchor=anchor)
                 else:
-                    _写文字(xy, txt, fill=fill, font=font)
+                    draw.text(xy, txt, fill=fill, font=font)
             except Exception as _e_t:
                 print(f"[抽签系统] ⚠️ 文字绘制失败（跳过）: {_e_t}")
 
@@ -440,16 +458,27 @@ class LotterySystem:
         y += 45
 
         # ===== ⑧ 签文（自动换行，防画出边界）=====
-        _wrap_width = max(10, (W - MARGIN * 2) // 22)   # 按 22px 字宽估算
-        _lines = textwrap.wrap(str(result_desc or ""), width=_wrap_width) or [""]
+        # 用 textwrap 静态换行 + 行数/字符数双重上限，绝不进入循环递归
+        try:
+            _wrap_width = max(10, (W - MARGIN * 2) // 22)   # 按 22px 字宽估算
+            _desc = str(result_desc or "").strip()
+            _lines = textwrap.wrap(_desc, width=_wrap_width) or [""]
+            _MAX_LINES = 8
+            if len(_lines) > _MAX_LINES:
+                _lines = _lines[:_MAX_LINES]
+                _lines[-1] = _lines[-1][:max(0, _wrap_width - 1)] + "…"
+                print("[抽签系统] ⚠️ 签文超过 8 行，已截断")
+            # 硬保护：每行再截断一次，防 textwrap 在极端宽度下产出超长行
+            _lines = [ln[:_wrap_width] for ln in _lines]
+        except Exception as _e_wrap:
+            print(f"[抽签系统] ⚠️ 签文换行失败，改用固定截断: {_e_wrap}")
+            _lines = [str(result_desc or "")[:24]]
+
         for _ln in _lines:
             if y > H - 180:      # 超出安全区就截断，绝不画到边界外
-                print("[抽签系统] ⚠️ 签文过长，已截断")
+                print("[抽签系统] ⚠️ 签文超出安全区，已截断")
                 break
-            try:
-                _写文字((W // 2, y), _ln, fill="white", font=_fn, anchor="ma")
-            except Exception:
-                _写文字((MARGIN, y), _ln, fill="white")
+            _写文字((W // 2, y), _ln, fill="white", font=_fn, anchor="ma")
             y += 38
 
         y += 30
