@@ -80,6 +80,525 @@ except Exception as _e_perm:
     DEFAULT_ADMINS = {"2839325731", "3280406098", "119506158414", "572609394913"}
 
 
+# ============================================================
+# 【签到 · 重大纪念日】本地字典（最高优先级，仅中国官方节日/纪念日）
+# 严禁加入任何西方节日（圣诞、情人节、万圣节等）
+# ============================================================
+NATIONAL_MEMORIAL_DAYS = {
+    "01-01": "元旦",
+    "03-08": "国际劳动妇女节",
+    "05-01": "劳动节",
+    "05-04": "五四青年节",
+    "07-07": "七七事变纪念日",
+    "08-01": "建军节",
+    "09-18": "九一八事变纪念日",
+    "10-01": "国庆节",
+    "12-13": "国家公祭日",
+}
+
+# 需要额外附言说明的纪念日（核心价值观文案）
+MEMORIAL_DAY_NOTES = {
+    "07-07": "铭记历史，吾辈自强。",
+    "09-18": "勿忘国耻，警钟长鸣。",
+    "12-13": "不忘历史，珍视和平。",
+}
+
+# ============================================================
+# 【签到 · 节假日 API】多级容灾列表
+# 农历已改为本地算法（零依赖、永不失联），API 仅用于补充节假日/调休信息。
+# 每项：(名称, URL 模板, 类型说明)
+# ============================================================
+HOLIDAY_API_LIST = [
+    ("timor.tech", "https://timor.tech/api/holiday/info/{date_dash}", "节假日"),
+    ("apihubs", "https://api.apihubs.cn/holiday/get?date={date}", "农历+节假日"),
+]
+
+# 内存缓存：{"2026-12-13": {...}}
+holiday_cache = {}
+
+_农历月名 = ["", "正月", "二月", "三月", "四月", "五月", "六月",
+             "七月", "八月", "九月", "十月", "冬月", "腊月"]
+_农历日名 = ["", "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
+             "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+             "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十"]
+_周名 = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
+
+# ============================================================
+# 【本地农历计算】零依赖，数据表覆盖 1900-2100
+# 来源：zhdate 算法（纯数据 + 纯 Python，无外部库）
+# ============================================================
+
+# ===== 农历数据表（1900-2100，来自 zhdate 算法，纯数据无依赖）=====
+CHINESEYEARCODE = [
+        19416,
+        19168,  42352,  21717,  53856,  55632,  91476,  22176,  39632,
+        21970,  19168,  42422,  42192,  53840, 119381,  46400,  54944,
+        44450,  38320,  84343,  18800,  42160,  46261,  27216,  27968,
+        109396,  11104,  38256,  21234,  18800,  25958,  54432,  59984,
+        92821,  23248,  11104, 100067,  37600, 116951,  51536,  54432,
+        120998,  46416,  22176, 107956,   9680,  37584,  53938,  43344,
+        46423,  27808,  46416,  86869,  19872,  42416,  83315,  21168,
+        43432,  59728,  27296,  44710,  43856,  19296,  43748,  42352,
+        21088,  62051,  55632,  23383,  22176,  38608,  19925,  19152,
+        42192,  54484,  53840,  54616,  46400,  46752, 103846,  38320,
+        18864,  43380,  42160,  45690,  27216,  27968,  44870,  43872,
+        38256,  19189,  18800,  25776,  29859,  59984,  27480,  23232,
+        43872,  38613,  37600,  51552,  55636,  54432,  55888,  30034,
+        22176,  43959,   9680,  37584,  51893,  43344,  46240,  47780,
+        44368,  21977,  19360,  42416,  86390,  21168,  43312,  31060,
+        27296,  44368,  23378,  19296,  42726,  42208,  53856,  60005,
+        54576,  23200,  30371,  38608,  19195,  19152,  42192, 118966,
+        53840,  54560,  56645,  46496,  22224,  21938,  18864,  42359,
+        42160,  43600, 111189,  27936,  44448,  84835,  37744,  18936,
+        18800,  25776,  92326,  59984,  27296, 108228,  43744,  37600,
+        53987,  51552,  54615,  54432,  55888,  23893,  22176,  42704,
+        21972,  21200,  43448,  43344,  46240,  46758,  44368,  21920,
+        43940,  42416,  21168,  45683,  26928,  29495,  27296,  44368,
+        84821,  19296,  42352,  21732,  53600,  59752,  54560,  55968,
+        92838,  22224,  19168,  43476,  41680,  53584,  62034,  54560
+    ]
+
+CHINESENEWYEAR = [
+        '19000131',
+        '19010219', '19020208', '19030129', '19040216', '19050204',
+        '19060125', '19070213', '19080202', '19090122', '19100210',
+        '19110130', '19120218', '19130206', '19140126', '19150214',
+        '19160203', '19170123', '19180211', '19190201', '19200220',
+        '19210208', '19220128', '19230216', '19240205', '19250124',
+        '19260213', '19270202', '19280123', '19290210', '19300130',
+        '19310217', '19320206', '19330126', '19340214', '19350204',
+        '19360124', '19370211', '19380131', '19390219', '19400208',
+        '19410127', '19420215', '19430205', '19440125', '19450213',
+        '19460202', '19470122', '19480210', '19490129', '19500217',
+        '19510206', '19520127', '19530214', '19540203', '19550124',
+        '19560212', '19570131', '19580218', '19590208', '19600128',
+        '19610215', '19620205', '19630125', '19640213', '19650202',
+        '19660121', '19670209', '19680130', '19690217', '19700206',
+        '19710127', '19720215', '19730203', '19740123', '19750211',
+        '19760131', '19770218', '19780207', '19790128', '19800216',
+        '19810205', '19820125', '19830213', '19840202', '19850220',
+        '19860209', '19870129', '19880217', '19890206', '19900127',
+        '19910215', '19920204', '19930123', '19940210', '19950131',
+        '19960219', '19970207', '19980128', '19990216', '20000205',
+        '20010124', '20020212', '20030201', '20040122', '20050209',
+        '20060129', '20070218', '20080207', '20090126', '20100214',
+        '20110203', '20120123', '20130210', '20140131', '20150219',
+        '20160208', '20170128', '20180216', '20190205', '20200125',
+        '20210212', '20220201', '20230122', '20240210', '20250129',
+        '20260217', '20270206', '20280126', '20290213', '20300203',
+        '20310123', '20320211', '20330131', '20340219', '20350208',
+        '20360128', '20370215', '20380204', '20390124', '20400212',
+        '20410201', '20420122', '20430210', '20440130', '20450217',
+        '20460206', '20470126', '20480214', '20490202', '20500123',
+        '20510211', '20520201', '20530219', '20540208', '20550128',
+        '20560215', '20570204', '20580124', '20590212', '20600202',
+        '20610121', '20620209', '20630129', '20640217', '20650205',
+        '20660126', '20670214', '20680203', '20690123', '20700211',
+        '20710131', '20720219', '20730207', '20740127', '20750215',
+        '20760205', '20770124', '20780212', '20790202', '20800122',
+        '20810209', '20820129', '20830217', '20840206', '20850126',
+        '20860214', '20870203', '20880124', '20890210', '20900130',
+        '20910218', '20920207', '20930127', '20940215', '20950205',
+        '20960125', '20970212', '20980201', '20990121', '21000209'
+    ]
+
+def _农历转文本(_年: int, _月: int, _日: int, _闰: bool = False) -> str:
+    """把农历年月日转成「冬月初五」形式。"""
+    try:
+        _y = int(_年); _m = int(_月); _d = int(_日)
+        if not (1 <= _m <= 12 and 1 <= _d <= 30):
+            return ""
+        _月份 = _农历月名[_m]
+        if _闰:
+            _月份 = "闰" + _月份
+        return f"{_月份}{_农历日名[_d]}"
+    except Exception:
+        return ""
+
+
+def 本地计算农历(_dt: datetime) -> str:
+    """本地计算公历日期对应的农历，返回「冬月初五」。失败返回空串。"""
+    try:
+        from datetime import date as _date
+        from datetime import timedelta as _td
+        _d = _dt.date() if hasattr(_dt, "date") else _dt
+
+        # ===== 找当年春节 =====
+        _y = _d.year
+        _idx = _y - 1900
+        if not (0 <= _idx < len(CHINESENEWYEAR)):
+            return ""
+
+        def _春节日期(_yy: int):
+            _i = _yy - 1900
+            if not (0 <= _i < len(CHINESENEWYEAR)):
+                return None
+            _s = CHINESENEWYEAR[_i]
+            return _date(int(_s[0:4]), int(_s[4:6]), int(_s[6:8]))
+
+        _今年春 = _春节日期(_y)
+        if not _今年春:
+            return ""
+        # 若在春节前，则属于上一年农历
+        if _d < _今年春:
+            _y -= 1
+            _idx = _y - 1900
+            _春节 = _春节日期(_y)
+            if not _春节:
+                return ""
+        else:
+            _春节 = _今年春
+
+        if not (0 <= _idx < len(CHINESEYEARCODE)):
+            return ""
+
+        _code = int(CHINESEYEARCODE[_idx])
+        _闰月 = _code & 0xF                      # 低 4 位：闰月月份，0=无闰
+        # 【修正】闰月天数取第 16 位（code >> 16），不是第 15 位
+        _闰月大小 = 30 if (_code >> 16) else 29
+
+        # ===== 构造月份序列（与 zhdate decode 完全一致）=====
+        # 中间 12 位：第 4~15 位，低位起依次为 12月…1月（insert 到队首保证顺序）
+        _基础 = []
+        for _i in range(5, 17):
+            _基础.insert(0, 30 if (_code >> (_i - 1)) & 1 else 29)
+        # 有闰月时，把闰月插到索引「闰月号」位置（insert，不是 append）
+        if _闰月:
+            _基础.insert(_闰月, _闰月大小)
+
+        # 反推每个位置对应的真实月份 + 是否闰月
+        def _位置转月份(_pos):
+            _m = _pos + 1
+            if _闰月 == 0 or _m <= _闰月:
+                return _m, False
+            _real = _m - 1
+            _is闰 = (_m == _闰月 + 1)
+            return _real, _is闰
+
+        # 逐月推进
+        _cur = _春节
+        for _pos, _days in enumerate(_基础):
+            _nxt = _cur + _td(days=_days)
+            if _d < _nxt:
+                _day = (_d - _cur).days + 1
+                _mm, _is闰 = _位置转月份(_pos)
+                return _农历转文本(_y, _mm, _day, _is闰)
+            _cur = _nxt
+        return ""
+    except Exception as _e:
+        print(f"[签到日历] ⚠️ 本地农历计算失败: {_异常详情(_e)}")
+        return ""
+
+
+
+def _农历数字转文本(lunar_date: int) -> str:
+    """把 apihubs 的 lunar_date（如 20261105）转成「冬月初五」。失败返回空串。"""
+    try:
+        _s = str(int(lunar_date))
+        if len(_s) < 6:
+            return ""
+        _m = int(_s[-4:-2])   # 月
+        _d = int(_s[-2:])     # 日
+        if not (1 <= _m <= 12 and 1 <= _d <= 30):
+            return ""
+        return f"{_农历月名[_m]}{_农历日名[_d]}"
+    except Exception:
+        return ""
+
+
+async def _查下一个法定节假日(今天: datetime = None) -> str:
+    """查询距离下一个法定节假日还有多少天，返回「元旦（还有19天）」。
+
+    数据源：timor.tech 全年假期表（含 holiday 标记）。
+    任何异常返回空串，绝不抛出。
+    """
+    import aiohttp as _ah_n
+
+    try:
+        _dt = 今天 or datetime.now()
+        _year = _dt.year
+        _today = _dt.date()
+        _ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+        async def _取年表(_y: int) -> dict:
+            """取某年假期表，返回 {"MM-DD": {"name":..., "holiday":bool, "wage":int, "date":...}}"""
+            try:
+                async with _ah_n.ClientSession() as _s:
+                    async with _s.get(
+                        f"https://timor.tech/api/holiday/year/{_y}",
+                        headers=_ua,
+                        timeout=_ah_n.ClientTimeout(total=3.0, connect=3.0)
+                    ) as _r:
+                        if _r.status != 200:
+                            return {}
+                        _j = await _r.json(content_type=None)
+                _hol = (_j or {}).get("holiday") or {}
+                return _hol if isinstance(_hol, dict) else {}
+            except Exception:
+                return {}
+
+        # ===== 今年表：找出今天之后最近的「假期起始日」=====
+        # 注意：同一假期有多个 wage=3 条目（如国庆 10-01/02/03），必须按假期名去重取最早那天
+        _今年表 = await _取年表(_year)
+        _假期起点 = {}   # name -> (date, ds)
+        for _md, _info in (_今年表 or {}).items():
+            if not isinstance(_info, dict):
+                continue
+            if _info.get("holiday") is not True:
+                continue
+            try:
+                _wage = int(_info.get("wage") or 0)
+            except Exception:
+                _wage = 0
+            if _wage < 3:
+                continue
+            _ds = str(_info.get("date") or "")
+            if not _ds:
+                continue
+            try:
+                _ed = datetime.strptime(_ds, "%Y-%m-%d").date()
+            except Exception:
+                continue
+            _nm = str(_info.get("name") or _ds[5:])
+            # 同名词取最早日期（假期起点）
+            if _nm not in _假期起点 or _ed < _假期起点[_nm][0]:
+                _假期起点[_nm] = (_ed, _ds)
+
+        # 今天及以后的假期起点，取最近
+        _best = None
+        for _nm, (_ed, _ds) in _假期起点.items():
+            if _ed < _today:
+                continue
+            _gap = (_ed - _today).days
+            if _best is None or _gap < _best[0]:
+                _best = (_gap, _ed, _ds, _nm)
+
+        # ===== 今年没有更多假期了 → 查明年元旦 =====
+        if _best is None:
+            _明年表 = await _取年表(_year + 1)
+            for _md, _info in (_明年表 or {}).items():
+                if not isinstance(_info, dict):
+                    continue
+                if _info.get("holiday") is not True:
+                    continue
+                try:
+                    _wage = int(_info.get("wage") or 0)
+                except Exception:
+                    _wage = 0
+                if _wage < 3:
+                    continue
+                _ds = str(_info.get("date") or "")
+                try:
+                    _ed = datetime.strptime(_ds, "%Y-%m-%d").date()
+                except Exception:
+                    continue
+                _nm = str(_info.get("name") or _ds[5:])
+                _gap = (_ed - _today).days
+                if _best is None or _gap < _best[0]:
+                    _best = (_gap, _ed, _ds, _nm)
+
+        if not _best:
+            return ""
+
+        _gap, _ed, _ds, _名称 = _best
+        if _gap == 0:
+            return f"{_名称}（就是今天）"
+        return f"{_名称}（还有{_gap}天）"
+    except Exception as _e:
+        print(f"[签到日历] ⚠️ _查下一个法定节假日 异常: {_异常详情(_e)}")
+        return ""
+
+
+async def 查询节假日信息(日期: datetime = None) -> dict:
+    """多级容灾查询节假日/农历，带内存缓存。
+
+    返回：
+      {
+        "lunar": "冬月初五" 或 "",
+        "is_holiday": bool,
+        "holiday_name": "",
+        "next_holiday": "元旦（还有19天）" 或 "",
+        "source": "apihubs"/"timor.tech"/"本地降级",
+        "ok": bool
+      }
+    任何异常都不抛出，最差返回仅含公历的降级结果。
+    """
+    import aiohttp as _ah_h
+
+    _dt = 日期 or datetime.now()
+    _key = _dt.strftime("%Y-%m-%d")
+    _num = _dt.strftime("%Y%m%d")
+    _dash = _dt.strftime("%Y-%m-%d")
+
+    # ---------- ① 缓存命中直接返回 ----------
+    if _key in holiday_cache:
+        return holiday_cache[_key]
+
+    _结果 = {
+        "lunar": "",
+        "is_holiday": False,
+        "holiday_name": "",
+        "next_holiday": "",
+        "source": "本地降级",
+        "ok": False,
+    }
+
+    # ---------- ② 农历：本地算法优先（零依赖、零网络、不会挂） ----------
+    try:
+        _结果["lunar"] = 本地计算农历(_dt)
+        if _结果["lunar"]:
+            _结果["source"] = "本地农历"
+            _结果["ok"] = True
+            print(f"[签到日历] 🗓️ 本地农历计算成功: {_结果['lunar']}")
+    except Exception as _e_lunar:
+        print(f"[签到日历] ⚠️ 本地农历异常: {_异常详情(_e_lunar)}")
+
+    # ---------- ③ 遍历 API 容灾（补充节假日信息） ----------
+    _ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    for _名称, _模板, _说明 in HOLIDAY_API_LIST:
+        try:
+            _url = _模板.format(date=_num, date_dash=_dash)
+            print(f"[签到日历] 📡 尝试 {_名称}（{_说明}）: {_url}")
+            async with _ah_h.ClientSession() as _s:
+                async with _s.get(
+                    _url, headers=_ua,
+                    timeout=_ah_h.ClientTimeout(total=3.0, connect=3.0)
+                ) as _r:
+                    if _r.status != 200:
+                        print(f"[签到日历] ⚠️ {_名称} HTTP {_r.status}，切换下一个")
+                        continue
+                    _j = await _r.json(content_type=None)
+
+            if _名称 == "apihubs":
+                _lst = ((_j or {}).get("data") or {}).get("list") or []
+                # apihubs 偶发返回空 list → 重试一次再放弃
+                if not _lst:
+                    print(f"[签到日历] ⚠️ apihubs 返回无 list，重试一次")
+                    try:
+                        async with _ah_h.ClientSession() as _s2:
+                            async with _s2.get(
+                                _url, headers=_ua,
+                                timeout=_ah_h.ClientTimeout(total=3.0, connect=3.0)
+                            ) as _r2:
+                                if _r2.status == 200:
+                                    _j = await _r2.json(content_type=None)
+                        _lst = ((_j or {}).get("data") or {}).get("list") or []
+                    except Exception as _e_retry:
+                        print(f"[签到日历] ⚠️ apihubs 重试异常: {_异常详情(_e_retry)}")
+                if not _lst:
+                    print(f"[签到日历] ⚠️ apihubs 仍无 list，切换下一个")
+                    continue
+                _it = _lst[0] or {}
+                # 【保护】本地农历优先，API 只在本地算不出时兜底
+                if not _结果["lunar"]:
+                    _结果["lunar"] = _农历数字转文本(_it.get("lunar_date"))
+                # holiday_today: 1=节假日 2=工作日（按官方约定，2 视为非假期）
+                _结果["is_holiday"] = str(_it.get("holiday_today")) == "1"
+                _结果["source"] = "apihubs"
+                _结果["ok"] = True
+                print(f"[签到日历] ✅ apihubs 成功: 农历={_结果['lunar'] or '（空）'} "
+                      f"holiday_today={_it.get('holiday_today')}")
+                break
+
+            if _名称 == "timor.tech":
+                if (_j or {}).get("code") not in (0, "0"):
+                    print(f"[签到日历] ⚠️ timor 返回 code={(_j or {}).get('code')}，切换下一个")
+                    continue
+                _hol = (_j or {}).get("holiday")
+                _typ = (_j or {}).get("type") or {}
+                if isinstance(_hol, dict) and _hol.get("holiday") is True:
+                    _结果["is_holiday"] = True
+                    _结果["holiday_name"] = str(_hol.get("name") or "")
+                elif isinstance(_typ, dict) and _typ.get("type") == 2:
+                    # type=2 表示节日但可能不放假
+                    _结果["holiday_name"] = str(_typ.get("name") or "")
+                _结果["source"] = "timor.tech"
+                _结果["ok"] = True
+                print(f"[签到日历] ✅ timor 成功: type={_typ.get('name')} holiday={bool(_hol)}")
+                break
+
+        except asyncio.TimeoutError:
+            print(f"[签到日历] ⏱️ {_名称} 超时(3s)，切换下一个")
+        except Exception as _e:
+            print(f"[签到日历] ❌ {_名称} 异常: {_异常详情(_e)}，切换下一个")
+
+    # ---------- ④ 计算「距离下一个法定节假日」 ----------
+    try:
+        _结果["next_holiday"] = await _查下一个法定节假日(_dt)
+    except Exception as _e_next:
+        print(f"[签到日历] ⚠️ 计算下个节假日失败: {_异常详情(_e_next)}")
+
+    # ---------- ⑤ 降级判定 ----------
+    if not _结果["lunar"]:
+        print("[签到日历] ⚠️ 农历计算失败，本次签到不显示农历")
+    if not _结果["next_holiday"]:
+        print("[签到日历] ⚠️ 下个节假日查询失败，本次签到不显示倒计时")
+
+    # ---------- ⑥ 写缓存（农历算出来或 API 成功任一，即缓存当天，避免重复请求）----------
+    if _结果["ok"] or _结果["next_holiday"]:
+        _结果["ok"] = True
+        # 顺手清理过期缓存（只留当天）
+        try:
+            for _k in [k for k in holiday_cache if k != _key]:
+                holiday_cache.pop(_k, None)
+        except Exception:
+            pass
+        holiday_cache[_key] = _结果
+
+    return _结果
+
+
+def 拼装签到文本(签到结果msg: str, bonus: int = 0, 日期: datetime = None, 日历: dict = None) -> str:
+    """拼接签到文本（Markdown）。绝不抛异常。"""
+    try:
+        _dt = 日期 or datetime.now()
+        _cal = 日历 or {}
+
+        _行 = []
+
+        # ---------- ① 重大纪念日置顶 ----------
+        try:
+            _md = _dt.strftime("%m-%d")
+            _mem = NATIONAL_MEMORIAL_DAYS.get(_md)
+            if _mem:
+                _行.append(f"🚩 **今天是【{_mem}】**")
+                _note = MEMORIAL_DAY_NOTES.get(_md)
+                if _note:
+                    _行.append(_note)
+                _行.append("")
+        except Exception as _e:
+            print(f"[签到] ⚠️ 纪念日匹配异常: {_e}")
+
+        # ---------- ② 签到结果 ----------
+        _签到行 = 签到结果msg or "签到成功！"
+        if bonus and bonus > 0:
+            _行.append(f"✅ **{_签到行}**")
+        else:
+            _行.append(f"ℹ️ {_签到行}")
+
+        # ---------- ③ 公历 + 农历 ----------
+        _公历 = f"📅 公历：{_dt.year}年{_dt.month}月{_dt.day}日 {_周名[_dt.weekday()]}"
+        _农历 = str((_cal or {}).get("lunar") or "").strip()
+        if _农历:
+            _行.append(f"{_公历} | 农历：{_农历}")
+        else:
+            _行.append(_公历)
+
+        # ---------- ④ 距离下一个法定节假日 ----------
+        _next = str((_cal or {}).get("next_holiday") or "").strip()
+        if _next:
+            _行.append(f"⏳ 距离下一个法定节假日{_next}。")
+        # 查不到就不显示这一行（不打扰用户，也不输出"待查"这种半成品）
+
+        return "\n".join(_行).strip()
+    except Exception as _e:
+        print(f"[签到] ⚠️ 文本拼接异常: {_异常详情(_e)}")
+        try:
+            return f"✅ {签到结果msg or '签到成功！'}"
+        except Exception:
+            return "✅ 签到成功！"
+
+
 async def _鉴权(author_data, require_owner: bool = False, group_openid: str = None,
                 user_id=None) -> bool:
     """主程序内部统一鉴权包装：兼容官方 author / 内部 sender / 顶层 _member_role 三种结构。"""
@@ -9533,8 +10052,21 @@ class MessageHandler:
         if text_lower in ["!签到", "！签到"]:
             if not hasattr(self, 'favorability') or self.favorability is None:
                 return self._create_reply(message_type, user_id, group_id, "❌ 好感度系统未初始化")
-            success, msg, bonus = await self.favorability.daily_sign(user_id)
-            return self._create_reply(message_type, user_id, group_id, msg)
+            try:
+                success, msg, bonus = await self.favorability.daily_sign(user_id)
+            except Exception as _e_sign:
+                print(f"[签到] ❌ 好感度签到异常: {_异常详情(_e_sign)}")
+                return self._create_reply(message_type, user_id, group_id,
+                    "❌ 签到失败，请稍后再试~")
+
+            # ===== 拼装「纪念日 + 签到 + 公历农历 + 下个假期」=====
+            try:
+                _日历 = await 查询节假日信息()
+            except Exception as _e_cal:
+                print(f"[签到] ⚠️ 日历查询异常（按降级处理）: {_异常详情(_e_cal)}")
+                _日历 = {}
+            _文本 = 拼装签到文本(msg, int(bonus or 0), datetime.now(), _日历)
+            return self._create_reply(message_type, user_id, group_id, _文本)
 
         # 在 _process_commands 中添加
         if text_lower.startswith(("!画图", "！画图", "画图")):
