@@ -10,10 +10,22 @@ from typing import Dict, List, Optional, Tuple
 # ==================== 【最高危】谐音辱骂词表 ====================
 # 这些是「傻逼」一类严重脏话的谐音写法，语义审核容易漏判，必须本地硬拦。
 # 命中后不走 AI 审核，直接进入处罚流程，并在提示/记录里标注「谐音辱骂」。
-谐音辱骂词 = ("扎啤", "杂皮", "咋皮")
+谐音辱骂词 = (
+    # —— 原词谐音 ——
+    "扎啤", "杂皮", "咋皮",
+    # —— 取向/性别侮辱（谐音化，如「jieke是给」「是给」）——
+    "是给", "姐可是给", "jieke是给", "jiekeshig", "jkshg",
+)
 
 # 谐音辱骂的展示说明（写进群提示与违规记录）
 谐音辱骂说明 = "（谐音辱骂，实为严重脏话）"
+
+# 取向/性别侮辱词（语义明确，直接本地拦截；不含两字母缩写避免误伤英文）
+取向侮辱词 = (
+    "基佬", "小基佬", "死基佬", "基佬紫",
+    "娘炮", "娘娘腔", "人妖", "死人妖",
+    "死gay", "臭gay", "gay佬",
+)
 
 
 # ==================== 默认违禁词库 ====================
@@ -303,6 +315,10 @@ class BannedWordDetector:
                 if _hom not in self.words:
                     self.words.append(_hom)
                     print(f"[违禁词] 🚨 已强制注入谐音辱骂词: {_hom!r}")
+            # 取向/性别侮辱词同样强制注入
+            for _sex in 取向侮辱词:
+                if _sex not in self.words:
+                    self.words.append(_sex)
 
             # 回写清洗后的词库到 config（保证后续 save 用干净词库）
             self.config["banned_words"] = list(self.words)
@@ -450,9 +466,16 @@ class BannedWordDetector:
         # 这些是「难听词」的谐音写法，语义审核容易漏，必须本地硬拦。
         # ============================================================
         for _hom in 谐音辱骂词:
-            if _hom in text_norm:
+            if _hom and _hom in text_norm:
                 matched_word = _hom
                 break
+        # 取向/性别侮辱词（语义明确，同样最高优先级）
+        if not matched_word:
+            for _sex in 取向侮辱词:
+                if _sex and _sex in text_norm:
+                    matched_word = _sex
+                    print(f"[违禁词] 🏳️‍🌈 命中取向/性别侮辱词: {matched_word!r}")
+                    break
         if matched_word:
             print(f"[违禁词] 🚨 命中谐音辱骂词: {matched_word!r}（含义近似严重脏话）")
         else:
