@@ -1687,9 +1687,12 @@ def 解析ark卡片(d: dict) -> str:
             print(f"[ark诊断] ⚠️ 诊断打印异常: {_e_diag}")
         print(f"[ark解析] 📦 检测到卡片: ark_type={_type!r} ark_name={_name!r}")
 
-        # 只处理小程序 / 图文卡片
-        if _type and _type not in ("miniapp", "tuwen"):
-            print(f"[ark解析] ⏭️ 非小程序/图文卡片，跳过: {_type!r}")
+        # 【按官方文档】可能含 B站 链接的卡片类型全部纳入识别（不再只限 miniapp/tuwen）
+        # tuwen=图文H5  feed=图文卡片  miniapp=小程序  video_share=视频分享  picture=图片
+        _可解析类型 = ("miniapp", "tuwen", "feed", "video_share", "picture",
+                       "music_together", "map", "contact_card")
+        if _type and _type not in _可解析类型:
+            print(f"[ark解析] ⏭️ 未知卡片类型，跳过: {_type!r}")
             return ""
 
         # ============================================================
@@ -1732,6 +1735,41 @@ def 解析ark卡片(d: dict) -> str:
         if isinstance(_ark.get("ark_data"), (list, dict)):
             _收字段(_ark.get("ark_data"))
         _收字段(d.get("fields"))
+
+        # ============================================================
+        # 【官方文档】msg_elements[] 递归结构，每个元素也可能带 ark_data
+        # 卡片链接若不在顶层 ark_data，就藏在这里
+        # ============================================================
+        def _游msg_elements(_el, _层=0):
+            if _层 > 4 or _el is None:
+                return
+            try:
+                if isinstance(_el, list):
+                    for _it in _el:
+                        _游msg_elements(_it, _层 + 1)
+                elif isinstance(_el, dict):
+                    _ark2 = _el.get("ark_data")
+                    if isinstance(_ark2, str):
+                        try:
+                            _ark2 = json.loads(_ark2) if _ark2.strip().startswith(("{", "[")) else {}
+                        except Exception:
+                            _ark2 = {}
+                    if isinstance(_ark2, dict):
+                        print(f"[ark解析] 🧩 msg_elements 内发现 ark_data: "
+                              f"ark_type={_ark2.get('ark_type')!r}")
+                        _收字段(_ark2.get("fields"), _层 + 1)
+                        _收字段({k: v for k, v in _ark2.items() if k not in ("fields", "ark_data")})
+                    # 元素自身也可能直接带链接字段
+                    for _k in ("content", "url", "jump_url", "link"):
+                        _v = _el.get(_k)
+                        if isinstance(_v, str) and _v.strip():
+                            _kv.append((_k, _v.strip()))
+                    if _el.get("msg_elements"):
+                        _游msg_elements(_el.get("msg_elements"), _层 + 1)
+            except Exception:
+                pass
+
+        _游msg_elements(d.get("msg_elements"))
         # 直接把 ark_data 本身也扫一遍（不含 fields 的平铺结构）
         _收字段({k: v for k, v in _ark.items() if k not in ("fields", "ark_data")})
 
