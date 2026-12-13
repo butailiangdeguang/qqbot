@@ -18690,21 +18690,6 @@ def convert_official_to_onebot(data, openid_map=None, save_map_callback=None):
                 return None
             
             raw_text = d.get("content", "")
-            # ===== 解析 QQ 小程序 B站 卡片（ark_data），并入文本走 B站 解析流 =====
-            try:
-                import official_bot_adapter as _oba_ark
-                _ark_u = _oba_ark.解析ark卡片(d)
-                if _ark_u:
-                    raw_text = (str(raw_text) + " " + _ark_u) if raw_text else _ark_u
-                    print(f"[官方适配] 🃏 @消息 ark 卡片链接已并入文本: {_ark_u[:100]}")
-                elif not raw_text:
-                    _ark_t = _oba_ark.提取ark标题(d)
-                    if _ark_t:
-                        raw_text = f"[B站卡片] {_ark_t}"
-                        print(f"[官方适配] 🃏 卡片无外链，用标题兜底: {_ark_t[:60]}")
-            except Exception as _e_ark:
-                print(f"[官方适配] ⚠️ ark 卡片解析异常: {_e_ark}")
-
             if not raw_text:
                 return None
             
@@ -18809,20 +18794,6 @@ def convert_official_to_onebot(data, openid_map=None, save_map_callback=None):
             member_openid = (author.get("user_openid", "") or author.get("id", "") or author.get("member_openid", ""))
             group_openid = d.get("group_openid", "") or d.get("group_id", "")
             content = d.get("content", "")
-            # ===== 解析 QQ 小程序 B站 卡片（ark_data） =====
-            try:
-                import official_bot_adapter as _oba_ark2
-                _ark_c = _oba_ark2.解析ark卡片(d)
-                if _ark_c:
-                    content = (str(content) + " " + _ark_c) if content else _ark_c
-                    print(f"[官方适配] 🃏 群消息 ark 卡片链接已并入: {_ark_c[:100]}")
-                elif not content:
-                    _ark_t2 = _oba_ark2.提取ark标题(d)
-                    if _ark_t2:
-                        content = f"[B站卡片] {_ark_t2}"
-                        print(f"[官方适配] 🃏 群消息卡片无外链，用标题兜底: {_ark_t2[:60]}")
-            except Exception as _e_ark2:
-                print(f"[官方适配] ⚠️ 群消息 ark 解析异常: {_e_ark2}")
 
             # ===== 提取图片附件（可能 content 为空，只有 attachments 图片） =====
             attachment_urls = []
