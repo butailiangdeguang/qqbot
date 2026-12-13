@@ -1612,7 +1612,93 @@ def parse_official_content(content, top_mentions=None):
     return text, mentions
 
 
-def convert_official_to_onebot(data):
+def 解析ark卡片(d: dict) -> str:
+    """解析 QQ 小程序的 B站 分享卡片，返回可送进解析流程的链接；解析不出返回空串。
+
+    官方事件里卡片不走 content，而是 `ark_data`：
+      {
+        "ark_type": "miniapp" | "tuwen" | ...,
+        "ark_data": {"fields": [{"key":"jump_url","value":"..."}, ...]} 或
+        "fields": [{"key":"jump_url","value":"..."}, ...]
+      }
+    我们只关心 ark_type 为 miniapp / tuwen 的卡片，并从 fields 里挖 jump_url / url。
+    """
+    try:
+        if not isinstance(d, dict):
+            return ""
+
+        _ark = d.get("ark_data") or {}
+        # ark_data 可能是 JSON 字符串
+        if isinstance(_ark, str):
+            _s = _ark.strip()
+            if _s.startswith("{") or _s.startswith("["):
+                try:
+                    _ark = json.loads(_s)
+                except Exception:
+                    _ark = {}
+            else:
+                _ark = {}
+        if not isinstance(_ark, dict):
+            _ark = {}
+
+        _type = str(_ark.get("ark_type") or d.get("ark_type") or "").strip().lower()
+        print(f"[ark解析] 📦 检测到卡片: ark_type={_type!r}")
+
+        # 只处理小程序 / 图文卡片
+        if _type and _type not in ("miniapp", "tuwen"):
+            print(f"[ark解析] ⏭️ 非小程序/图文卡片，跳过: {_type!r}")
+            return ""
+
+        # ===== 收集字段：可能在 ark_data.fields / ark.fields / 顶层 fields =====
+        _fields = []
+        for _cand in (_ark.get("fields"), (_ark.get("ark_data") or {}).get("fields") if isinstance(_ark.get("ark_data"), dict) else None,
+                      d.get("fields")):
+            if isinstance(_cand, list):
+                _fields.extend(_cand)
+        # 部分结构是 {"字段名": "值"} 的 dict
+        for _cand in (_ark, (_ark.get("ark_data") if isinstance(_ark.get("ark_data"), dict) else {})):
+            if isinstance(_cand, dict):
+                for _k, _v in _cand.items():
+                    if isinstance(_v, str):
+                        _fields.append({"key": _k, "value": _v})
+
+        _urls = []
+        for _f in _fields:
+            if not isinstance(_f, dict):
+                continue
+            _k = str(_f.get("key") or _f.get("name") or "").strip().lower()
+            _v = str(_f.get("value") or _f.get("val") or "").strip()
+            if not _v:
+                continue
+            if _k in ("jump_url", "url", "qqdocurl", "pc_url", "share_url"):
+                _urls.append(_v)
+
+        print(f"[ark解析] 🔗 卡片内候选链接: {[u[:80] for u in _urls][:5]}")
+        for _u in _urls:
+            _low = _u.lower()
+            if "bilibili.com" in _low or "b23.tv" in _low:
+                print(f"[ark解析] ✅ 命中B站卡片链接: {_u[:120]}")
+                return _u
+
+        # 兜底：整个 ark_data 字符串里搜 B站 链接
+        try:
+            _blob = json.dumps(_ark, ensure_ascii=False)
+            import re as _re_ark
+            _m = _re_ark.search(r'https?://[^\s"\'\\]*(?:bilibili\.com|b23\.tv)[^\s"\'\\]*', _blob)
+            if _m:
+                print(f"[ark解析] ✅ 从卡片正文兜底提取: {_m.group(0)[:120]}")
+                return _m.group(0)
+        except Exception:
+            pass
+
+        print("[ark解析] ⚠️ 卡片内未找到 B站 链接")
+        return ""
+    except Exception as _e:
+        print(f"[ark解析] ⚠️ 解析异常: {type(_e).__name__}: {_e}")
+        return ""
+
+
+
     global BOT_QQ
     
     op_code = data.get("op")
@@ -1663,6 +1749,12 @@ def convert_official_to_onebot(data):
             local_image_paths = download_official_images(d)
             if local_image_paths:
                 print(f"[官方适配] 🖼️ 群@消息图片已本地化: {local_image_paths}")
+            # ===== 解析 QQ 小程序 B站 卡片（ark_data），拼进文本统一走 B站 解析流 =====
+            _ark_url = 解析ark卡片(d)
+            if _ark_url:
+                raw_text = (raw_text or "") + " " + _ark_url if raw_text else _ark_url
+                print(f"[官方适配] 🃏 ark 卡片链接已并入文本: {_ark_url[:100]}")
+
             if not raw_text:
                 return None
             
@@ -1707,6 +1799,11 @@ def convert_official_to_onebot(data):
             member_openid = (author.get("user_openid", "") or author.get("id", "") or author.get("member_openid", ""))
             group_openid = d.get("group_openid", "") or d.get("group_id", "")
             raw_text = d.get("content", "")
+            # ===== 解析 QQ 小程序 B站 卡片（ark_data） =====
+            _ark_url2 = 解析ark卡片(d)
+            if _ark_url2:
+                raw_text = (raw_text or "") + " " + _ark_url2 if raw_text else _ark_url2
+                print(f"[官方适配] 🃏 群消息 ark 卡片链接已并入文本: {_ark_url2[:100]}")
             # ===== 提取图片附件（可能 content 为空，只有 attachments 图片） =====
             _attachment_urls = []
             _raw_attachments = []

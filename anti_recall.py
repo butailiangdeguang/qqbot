@@ -37,6 +37,31 @@ import re
 未知附件占位 = "[未知附件/表情]"
 未知附件撤回话术 = "☁️ 对方撤回了一条无法解析的消息"
 
+
+def _是官方模式() -> bool:
+    """判断当前是否是 QQ 官方 API 模式（BOT_MODE 含 1_1 或 1_3）。
+
+    官方模式下撤回重发只能用被动消息发文本，绝不能重发原图文，
+    所以这里独立读 config.json，不依赖主程序上下文。
+    """
+    try:
+        import json as _j
+        import os as _os
+        _cfg_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "config.json")
+        _mode = ""
+        if _os.path.exists(_cfg_path):
+            with open(_cfg_path, "r", encoding="utf-8") as _f:
+                _mode = str((_j.load(_f) or {}).get("BOT_MODE", "") or "")
+        # 兜底：环境变量 / 全局标志
+        if not _mode:
+            _mode = str(_os.environ.get("BOT_MODE", "") or "")
+        _mode = _mode.strip()
+        return ("1_1" in _mode) or ("1_3" in _mode)
+    except Exception as _e:
+        print(f"[防撤回] ⚠️ 判断运行模式失败（按 OneBot 处理）: {_e}")
+        return False
+
+
 # 官方 content 里残留的表情代码：<faceType=1,faceId="123",ext="...">、<faceType=5>
 # 以及 <emoji id=..>、<mface ...> 等富媒体占位
 _表情代码正则 = re.compile(
@@ -851,10 +876,24 @@ class AntiRecallLogger:
     
     def _build_revenge_by_cache(self, cached_message: Dict, cached_media: Dict,
                                 operator_id: str, target_to_protect=None) -> str:
-        """按缓存内容决定重发什么。任何异常都降级为「无法解析」话术，绝不抛出。"""
+        """按缓存内容决定重发什么。任何异常都降级为「无法解析」话术，绝不抛出。
+
+        【官方 API 模式】绝不重发原消息（图文/语音都不能），只发一条纯文本通知：
+            🚨 [防撤回] 用户 xxx 撤回了一条消息，内容已记录。
+        只有 OneBot 模式才允许按缓存类型原文重发。
+        """
         try:
             _msg = cached_message if isinstance(cached_message, dict) else {}
             _media = cached_media if isinstance(cached_media, dict) else {}
+
+            # ============================================================
+            # 【官方模式降级】BOT_MODE 含 1_1 / 1_3 → 只发文本通知，不重发原内容
+            # ============================================================
+            if _是官方模式():
+                _who = str(_msg.get("sender_id") or target_to_protect or "某用户")
+                _txt = f"🚨 [防撤回] 用户 {_who} 撤回了一条消息，内容已记录。"
+                print(f"[防撤回] 🛡️ 官方 API 模式：不重发原消息，仅发文本通知")
+                return _txt
 
             _is_bot = (target_to_protect == self.bot_self_id)
             _target = target_to_protect if target_to_protect != self.bot_self_id else None
