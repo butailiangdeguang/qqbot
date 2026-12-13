@@ -1615,13 +1615,14 @@ def parse_official_content(content, top_mentions=None):
 def 解析ark卡片(d: dict) -> str:
     """解析 QQ 小程序的 B站 分享卡片，返回可送进解析流程的链接；解析不出返回空串。
 
-    官方事件里卡片不走 content，而是 `ark_data`：
-      {
-        "ark_type": "miniapp" | "tuwen" | ...,
-        "ark_data": {"fields": [{"key":"jump_url","value":"..."}, ...]} 或
-        "fields": [{"key":"jump_url","value":"..."}, ...]
-      }
-    我们只关心 ark_type 为 miniapp / tuwen 的卡片，并从 fields 里挖 jump_url / url。
+    官方事件里卡片不走 content，而是 `ark_data`，真实结构实测有两种：
+      ① fields 是列表：[{"key":"jump_url","value":"..."}, ...]
+      ② fields 是字典：{"preview":"https://...", "title":"...", "source":"哔哩哔哩", ...}
+    我们只关心 ark_type 为 miniapp / tuwen 的卡片，从所有字段里挖 B站 链接。
+
+    注意：B站 小程序的 miniapp 卡片通常**没有 jump_url**，只有 preview（封面图）
+    和 title，链接本身在小程序内，外部拿不到。这种情况返回空串，由调用方决定
+    是否用标题兜底（见 返回标题 的说明）。
     """
     try:
         if not isinstance(d, dict):
@@ -1642,61 +1643,159 @@ def 解析ark卡片(d: dict) -> str:
             _ark = {}
 
         _type = str(_ark.get("ark_type") or d.get("ark_type") or "").strip().lower()
-        print(f"[ark解析] 📦 检测到卡片: ark_type={_type!r}")
+        _name = str(_ark.get("ark_name") or "").strip()
+        print(f"[ark解析] 📦 检测到卡片: ark_type={_type!r} ark_name={_name!r}")
 
         # 只处理小程序 / 图文卡片
         if _type and _type not in ("miniapp", "tuwen"):
             print(f"[ark解析] ⏭️ 非小程序/图文卡片，跳过: {_type!r}")
             return ""
 
-        # ===== 收集字段：可能在 ark_data.fields / ark.fields / 顶层 fields =====
-        _fields = []
-        for _cand in (_ark.get("fields"), (_ark.get("ark_data") or {}).get("fields") if isinstance(_ark.get("ark_data"), dict) else None,
-                      d.get("fields")):
-            if isinstance(_cand, list):
-                _fields.extend(_cand)
-        # 部分结构是 {"字段名": "值"} 的 dict
-        for _cand in (_ark, (_ark.get("ark_data") if isinstance(_ark.get("ark_data"), dict) else {})):
-            if isinstance(_cand, dict):
-                for _k, _v in _cand.items():
-                    if isinstance(_v, str):
-                        _fields.append({"key": _k, "value": _v})
+        # ============================================================
+        # 收集所有 (键名, 值)：包括 fields 为 list / dict 两种形态
+        # ============================================================
+        _kv = []   # [(小写键名, 字符串值)]
 
-        _urls = []
-        for _f in _fields:
-            if not isinstance(_f, dict):
-                continue
-            _k = str(_f.get("key") or _f.get("name") or "").strip().lower()
-            _v = str(_f.get("value") or _f.get("val") or "").strip()
-            if not _v:
-                continue
-            if _k in ("jump_url", "url", "qqdocurl", "pc_url", "share_url"):
-                _urls.append(_v)
+        def _收字段(_容器, _层=0):
+            """递归收集字段键值对，兼容 list[dict] / dict / 嵌套 ark_data。"""
+            if _层 > 3 or _容器 is None:
+                return
+            try:
+                if isinstance(_容器, list):
+                    for _it in _容器:
+                        if isinstance(_it, dict):
+                            _k = str(_it.get("key") or _it.get("name") or "").strip().lower()
+                            _v = _it.get("value")
+                            if _v is None:
+                                _v = _it.get("val")
+                            if _k and isinstance(_v, str) and _v.strip():
+                                _kv.append((_k, _v.strip()))
+                            else:
+                                _收字段(_it, _层 + 1)
+                        elif isinstance(_it, str) and _it.strip():
+                            _kv.append(("", _it.strip()))
+                elif isinstance(_容器, dict):
+                    for _k, _v in _容器.items():
+                        _kl = str(_k).strip().lower()
+                        if isinstance(_v, str):
+                            if _v.strip():
+                                _kv.append((_kl, _v.strip()))
+                        elif isinstance(_v, (list, dict)):
+                            # 已知包装键：继续下钻
+                            if _kl in ("fields", "ark_data", "ark", "data", "items"):
+                                _收字段(_v, _层 + 1)
+            except Exception:
+                pass
 
-        print(f"[ark解析] 🔗 卡片内候选链接: {[u[:80] for u in _urls][:5]}")
-        for _u in _urls:
-            _low = _u.lower()
-            if "bilibili.com" in _low or "b23.tv" in _low:
-                print(f"[ark解析] ✅ 命中B站卡片链接: {_u[:120]}")
-                return _u
+        _收字段(_ark.get("fields"))
+        if isinstance(_ark.get("ark_data"), (list, dict)):
+            _收字段(_ark.get("ark_data"))
+        _收字段(d.get("fields"))
+        # 直接把 ark_data 本身也扫一遍（不含 fields 的平铺结构）
+        _收字段({k: v for k, v in _ark.items() if k not in ("fields", "ark_data")})
 
-        # 兜底：整个 ark_data 字符串里搜 B站 链接
+        # 打印字段概况，便于排查未知结构
         try:
-            _blob = json.dumps(_ark, ensure_ascii=False)
-            import re as _re_ark
-            _m = _re_ark.search(r'https?://[^\s"\'\\]*(?:bilibili\.com|b23\.tv)[^\s"\'\\]*', _blob)
-            if _m:
-                print(f"[ark解析] ✅ 从卡片正文兜底提取: {_m.group(0)[:120]}")
-                return _m.group(0)
+            print(f"[ark解析] 🔍 字段键: {[k for k, _ in _kv][:15]}")
         except Exception:
             pass
 
-        print("[ark解析] ⚠️ 卡片内未找到 B站 链接")
+        # ============================================================
+        # 按优先级挑链接：先专用跳转键，再全量正则兜底
+        # ============================================================
+        _优先键 = ("jump_url", "qqdocurl", "url", "share_url", "pc_url",
+                   "jumpurl", "web_url", "link", "target_url")
+        _候选 = []
+        for _k, _v in _kv:
+            if _k in _优先键:
+                _候选.append(_v)
+        # 其余字段里凡是含 bilibili/b23 的也纳入（preview/desc 等都可能藏链接）
+        for _k, _v in _kv:
+            if _k in _优先键:
+                continue
+            _low = _v.lower()
+            if "bilibili.com" in _low or "b23.tv" in _low:
+                _候选.append(_v)
+
+        print(f"[ark解析] 🔗 候选链接: {[u[:80] for u in _候选][:5]}")
+
+        def _抽链接(_v):
+            """从字段值里抽出纯 B站 URL（值可能是「详情见 https://... 谢谢」这种长文本）。"""
+            import re as _r2
+            _m2 = _r2.search(r'https?://[^\s"\'\\<>]*(?:bilibili\.com|b23\.tv)[^\s"\'\\<>]*', _v)
+            return _m2.group(0) if _m2 else ""
+
+        for _u in _候选:
+            _pure = _抽链接(_u)
+            if _pure:
+                print(f"[ark解析] ✅ 命中B站卡片链接: {_pure[:120]}")
+                return _pure
+
+        # ============================================================
+        # 兜底：整个事件 JSON 里暴力搜 B站 链接
+        # （B站 miniapp 卡片链接可能藏在未预期的字段里）
+        # ============================================================
+        try:
+            import re as _re_ark
+            _blob = json.dumps(d, ensure_ascii=False)
+            _m = _re_ark.search(
+                r'https?://[^\s"\'\\]*(?:bilibili\.com|b23\.tv)[^\s"\'\\]*', _blob)
+            if _m:
+                print(f"[ark解析] ✅ 从事件全文兜底提取: {_m.group(0)[:120]}")
+                return _m.group(0)
+        except Exception as _e_blob:
+            print(f"[ark解析] ⚠️ 全文兜底搜索异常: {_e_blob}")
+
+        print("[ark解析] ⚠️ 卡片内未找到 B站 链接（B站小程序卡片可能不含外链）")
         return ""
     except Exception as _e:
         print(f"[ark解析] ⚠️ 解析异常: {type(_e).__name__}: {_e}")
         return ""
 
+
+def 提取ark标题(d: dict) -> str:
+    """从卡片里取标题（B站小程序卡片即使没有外链，也有可读标题）。
+
+    返回形如「明日方舟~凯尔希·思衡托ep《Innocence》吉他版~！」的纯标题，
+    取不到返回空串。绝不抛异常。
+    """
+    try:
+        if not isinstance(d, dict):
+            return ""
+        _ark = d.get("ark_data") or {}
+        if isinstance(_ark, str):
+            try:
+                _ark = json.loads(_ark) if _ark.strip().startswith(("{", "[")) else {}
+            except Exception:
+                _ark = {}
+        if not isinstance(_ark, dict):
+            return ""
+
+        _kv = []
+        for _容器 in (_ark.get("fields"), d.get("fields"), _ark):
+            try:
+                if isinstance(_容器, dict):
+                    _kv.extend((str(k).lower(), str(v).strip())
+                               for k, v in _容器.items() if isinstance(v, str))
+                elif isinstance(_容器, list):
+                    for _it in _容器:
+                        if isinstance(_it, dict):
+                            _k = str(_it.get("key") or _it.get("name") or "").lower()
+                            _v = _it.get("value") or _it.get("val") or ""
+                            if _k and isinstance(_v, str):
+                                _kv.append((_k, _v.strip()))
+            except Exception:
+                continue
+
+        for _want in ("title", "summary"):
+            for _k, _v in _kv:
+                if _k == _want and _v:
+                    # 去掉 [QQ小程序] 之类前缀
+                    _t = _v.replace("[QQ小程序]", "").replace("[QQ小程序", "").strip()
+                    return _t.lstrip("]").strip()
+        return ""
+    except Exception:
+        return ""
 
 
     global BOT_QQ
@@ -1754,6 +1853,12 @@ def 解析ark卡片(d: dict) -> str:
             if _ark_url:
                 raw_text = (raw_text or "") + " " + _ark_url if raw_text else _ark_url
                 print(f"[官方适配] 🃏 ark 卡片链接已并入文本: {_ark_url[:100]}")
+            elif not raw_text:
+                # B站小程序卡片无外链 → 用标题兜底，至少让 AI 有可读内容
+                _ark_title = 提取ark标题(d)
+                if _ark_title:
+                    raw_text = f"[B站卡片] {_ark_title}"
+                    print(f"[官方适配] 🃏 卡片无外链，用标题兜底: {_ark_title[:60]}")
 
             if not raw_text:
                 return None
@@ -1804,6 +1909,11 @@ def 解析ark卡片(d: dict) -> str:
             if _ark_url2:
                 raw_text = (raw_text or "") + " " + _ark_url2 if raw_text else _ark_url2
                 print(f"[官方适配] 🃏 群消息 ark 卡片链接已并入文本: {_ark_url2[:100]}")
+            elif not raw_text:
+                _ark_title2 = 提取ark标题(d)
+                if _ark_title2:
+                    raw_text = f"[B站卡片] {_ark_title2}"
+                    print(f"[官方适配] 🃏 群消息卡片无外链，用标题兜底: {_ark_title2[:60]}")
             # ===== 提取图片附件（可能 content 为空，只有 attachments 图片） =====
             _attachment_urls = []
             _raw_attachments = []
