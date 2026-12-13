@@ -1644,6 +1644,47 @@ def 解析ark卡片(d: dict) -> str:
 
         _type = str(_ark.get("ark_type") or d.get("ark_type") or "").strip().lower()
         _name = str(_ark.get("ark_name") or "").strip()
+
+        # ============================================================
+        # 【诊断】完整打印小程序卡片原始数据（不截断），方便手动点链接确认
+        # ============================================================
+        try:
+            print("=" * 72)
+            print(f"[ark诊断] 📦 ark_type={_type!r} ark_name={_name!r}")
+            print("[ark诊断] 🔻 原始 ark_data（完整，可直接复制链接测试）：")
+            print(json.dumps(_ark, ensure_ascii=False, indent=2))
+            print("[ark诊断] 🔻 完整事件 d（含所有未预期字段）：")
+            print(json.dumps(d, ensure_ascii=False, indent=2))
+
+            _cnt = [0]
+
+            def _列链接(_容器, _路径="ark_data", _层=0):
+                if _层 > 4 or _容器 is None:
+                    return
+                try:
+                    if isinstance(_容器, dict):
+                        for _k, _v in _容器.items():
+                            _p2 = f"{_路径}.{_k}"
+                            if isinstance(_v, str):
+                                if _v.strip().lower().startswith("http"):
+                                    _cnt[0] += 1
+                                    _hit = ("bilibili.com" in _v.lower() or "b23.tv" in _v.lower())
+                                    print(f"[ark诊断] 🔗 #{_cnt[0]} {_p2}")
+                                    print(f"[ark诊断]      {_v}" + ("   ⭐B站关键词" if _hit else ""))
+                            elif isinstance(_v, (list, dict)):
+                                _列链接(_v, _p2, _层 + 1)
+                    elif isinstance(_容器, list):
+                        for _n2, _v in enumerate(_容器):
+                            _列链接(_v, f"{_路径}[{_n2}]", _层 + 1)
+                except Exception:
+                    pass
+
+            _列链接(_ark)
+            if _cnt[0] == 0:
+                print("[ark诊断] ⚠️ 卡片内没有任何 http 链接字段")
+            print("=" * 72)
+        except Exception as _e_diag:
+            print(f"[ark诊断] ⚠️ 诊断打印异常: {_e_diag}")
         print(f"[ark解析] 📦 检测到卡片: ark_type={_type!r} ark_name={_name!r}")
 
         # 只处理小程序 / 图文卡片
@@ -1694,9 +1735,14 @@ def 解析ark卡片(d: dict) -> str:
         # 直接把 ark_data 本身也扫一遍（不含 fields 的平铺结构）
         _收字段({k: v for k, v in _ark.items() if k not in ("fields", "ark_data")})
 
-        # 打印字段概况，便于排查未知结构
+        # 打印字段概况，便于排查未知结构（含每个字段的值，链接就藏在里面）
         try:
             print(f"[ark解析] 🔍 字段键: {[k for k, _ in _kv][:15]}")
+            for _k, _v in _kv:
+                if _k in ("source_logo", "preview"):
+                    print(f"[ark解析]    {_k} = {_v[:90]}")
+                else:
+                    print(f"[ark解析]    {_k} = {_v[:300]}")
         except Exception:
             pass
 
@@ -1750,6 +1796,105 @@ def 解析ark卡片(d: dict) -> str:
         return ""
     except Exception as _e:
         print(f"[ark解析] ⚠️ 解析异常: {type(_e).__name__}: {_e}")
+        return ""
+
+
+async def 按标题反查B站BV(标题: str, 阈值: float = 0.55) -> str:
+    """用卡片标题去 B站 搜索接口反查 BV 号（B站小程序卡片无外链时的兜底）。
+
+    评分方式：把标题与搜索结果都做「去符号、去空白、小写」归一化，
+    计算字符集合相似度 + 关键片段包含度，取分最高且超过阈值的那个。
+    宁可返回空，也不要匹配错视频。
+
+    B站 搜索接口有风控（412），失败一律返回空串，绝不抛出。
+    """
+    import re as _re_s
+    import aiohttp as _ah_s
+
+    try:
+        _t0 = str(标题 or "").strip()
+        if len(_t0) < 4:
+            return ""
+
+        def _norm(_s):
+            _s = str(_s or "").lower()
+            _s = _re_s.sub(r"<[^>]+>", "", _s)          # 去 HTML 高亮
+            _s = _s.replace("&#x27;", "'")
+            _s = _s.replace("&quot;", '"')
+            _s = _s.replace("&amp;", "&")
+            return _re_s.sub(r"[\s\W_]+", "", _s)      # 去符号空白
+
+        _n0 = _norm(_t0)
+        if len(_n0) < 4:
+            return ""
+
+        _q = _re_s.sub(r"[【】\[\]《》「」~！!·・、,，.。\-—_]+", " ", _t0).strip()
+        if not _q:
+            _q = _t0
+        _url = ("https://api.bilibili.com/x/web-interface/search/type"
+                f"?search_type=video&keyword={__import__('urllib.parse', fromlist=['quote']).quote(_q)}&page=1")
+        _h = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0",
+              "Referer": "https://www.bilibili.com/"}
+        print(f"[ark反查] 🔎 按标题搜索B站: {_q[:60]}")
+        async with _ah_s.ClientSession() as _s:
+            async with _s.get(_url, headers=_h,
+                              timeout=_ah_s.ClientTimeout(total=8.0, connect=5.0)) as _r:
+                if _r.status != 200:
+                    print(f"[ark反查] ⚠️ 搜索接口 HTTP {_r.status}，放弃反查")
+                    return ""
+                _j = await _r.json(content_type=None)
+        _code = (_j or {}).get("code")
+        if _code not in (0, "0"):
+            print(f"[ark反查] ⚠️ 搜索接口 code={_code}，放弃反查")
+            return ""
+
+        _res = ((_j or {}).get("data") or {}).get("result") or []
+        if not isinstance(_res, list):
+            return ""
+
+        _best = None
+        for _it in _res[:20]:
+            if not isinstance(_it, dict):
+                continue
+            _bvid = str(_it.get("bvid") or "").strip()
+            if not _re_s.fullmatch(r"BV[0-9A-Za-z]{10}", _bvid):
+                continue
+            _nt = _norm(_it.get("title"))
+            if not _nt:
+                continue
+            # 字符集合相似度（Jaccard）
+            _s1, _s2 = set(_n0), set(_nt)
+            _jac = len(_s1 & _s2) / max(1, len(_s1 | _s2))
+            # 关键片段包含度：标题拆成 3~6 字片段，看有多少出现在搜索结果里
+            _hit = 0
+            _tot = 0
+            for _i in range(0, max(1, len(_n0) - 2)):
+                _seg = _n0[_i:_i + 3]
+                if len(_seg) < 3:
+                    break
+                _tot += 1
+                if _seg in _nt:
+                    _hit += 1
+            _cov = (_hit / _tot) if _tot else 0.0
+            _score = _jac * 0.4 + _cov * 0.6
+            if _best is None or _score > _best[0]:
+                _best = (_score, _bvid, _it.get("title"), _jac, _cov)
+
+        if not _best:
+            print("[ark反查] ⚠️ 搜索结果为空")
+            return ""
+
+        _score, _bvid, _title, _jac, _cov = _best
+        _clean_title = _re_s.sub(r"<[^>]+>", "", str(_title or ""))[:50]
+        print(f"[ark反查] 📊 最佳匹配 {_bvid} score={_score:.2f} (jac={_jac:.2f} cov={_cov:.2f}) "
+              f"title={_clean_title!r}")
+        if _score < 阈值:
+            print(f"[ark反查] ⛔ 相似度 {_score:.2f} < 阈值 {阈值}，不采用（避免匹配错视频）")
+            return ""
+        print(f"[ark反查] ✅ 采用 {_bvid}")
+        return _bvid
+    except Exception as _e:
+        print(f"[ark反查] ⚠️ 反查异常: {type(_e).__name__}: {_e}")
         return ""
 
 
