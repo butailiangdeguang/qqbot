@@ -17846,12 +17846,10 @@ async def 发送点歌结果(群openid: str, 触发事件id: str, 歌曲信息: 
                 pass
             return False
 
-        try:
-            _mp3_path = await 转码为mp3(_audio)
-            print(f"[点歌] 🎧 MP3 兜底{'就绪: ' + _mp3_path if _mp3_path else '生成失败'}")
-        except Exception as _e_mp3:
-            print(f"[点歌] ⚠️ MP3 兜底异常: {_异常详情(_e_mp3)}")
-            _mp3_path = ""
+        # ===== MP3 兜底改为【后台并发转码】：不阻塞语音条发送 =====
+        # 语音条（file_type=3）先发；只有语音失败时才等这个任务的结果来做文件兜底。
+        _mp3_task = _as.ensure_future(转码为mp3(_audio))
+        print("[点歌] ⏳ MP3 兜底转码已在后台启动（不阻塞语音发送）")
 
         # ============================================================
         # ④ 主发语音条：msg_seq=3（file_type=3）
@@ -17894,6 +17892,19 @@ async def 发送点歌结果(群openid: str, 触发事件id: str, 歌曲信息: 
             if "40093013" in _voice_err:
                 print(f"[点歌] ⚠️ 语音时长超限(40093013)，走文件降级")
             print("\033[93m⚠️ 语音发送失败，自动降级为 MP3 文件发送\033[0m")
+
+            # ===== 语音失败，此时才等后台转码结果（正常路径不会等到这里）=====
+            try:
+                if _mp3_task is not None and not _mp3_task.done():
+                    print("[点歌] ⏳ 等待后台 MP3 转码完成...")
+                _mp3_path = await _as.wait_for(_mp3_task, timeout=130) if _mp3_task else ""
+                print(f"[点歌] 🎧 MP3 兜底{'就绪: ' + _mp3_path if _mp3_path else '生成失败'}")
+            except _as.TimeoutError:
+                print("[点歌] ⏱️ 等待 MP3 转码超时(130s)")
+                _mp3_path = ""
+            except Exception as _e_w:
+                print(f"[点歌] ⚠️ 取 MP3 兜底异常: {_异常详情(_e_w)}")
+                _mp3_path = ""
 
             if not _mp3_path or not _os.path.exists(_mp3_path):
                 print("[点歌] ❌ 无可用 MP3 兜底，改为发送文本提示")
@@ -17942,6 +17953,24 @@ async def 发送点歌结果(群openid: str, 触发事件id: str, 歌曲信息: 
     except Exception as _e_top:
         print(f"[点歌] ❌ 发送流程异常: {_异常详情(_e_top)}")
     finally:
+        # ============================================================
+        # 后台转码收尾：语音成功则取消未完成的转码，避免进程/文件残留
+        # ============================================================
+        try:
+            if _mp3_task is not None and not _mp3_task.done():
+                _mp3_task.cancel()
+                print("[点歌] 🛑 语音已成功，取消后台 MP3 转码")
+            elif _mp3_task is not None and _mp3_task.done() and not _mp3_task.cancelled():
+                # 已转完但没用到 → 记下路径以便一并清理
+                try:
+                    _done_path = _mp3_task.result()
+                    if _done_path and not _mp3_path:
+                        _mp3_path = _done_path
+                except Exception:
+                    pass
+        except Exception as _e_task:
+            print(f"[点歌] ⚠️ 后台转码收尾异常: {_异常详情(_e_task)}")
+
         # ============================================================
         # 清理：音频 + mp3 + 封面，无论成功失败都删
         # ============================================================
