@@ -482,6 +482,11 @@ class BannedWordDetector:
             print(f"[违禁词] 🚨 命中谐音辱骂词: {matched_word!r}（含义近似严重脏话）")
         else:
             # 只有没命中谐音词，才走普通词库匹配（谐音词优先级最高，不被覆盖）
+            # ================================================================
+            # 英文违禁词（如 sb/tmd/fuck）必须【独立成词】才命中，
+            # 用 \b 单词边界正则，绝不匹配进 usb/msb 等正常单词里。
+            # 中文/混合违禁词保持子串包含匹配（中文无词边界概念）。
+            # ================================================================
             for word in self.config["banned_words"]:
                 word = word.strip()
                 if not word:
@@ -494,9 +499,24 @@ class BannedWordDetector:
                 else:
                     word_norm = normalize(word)
                     # 允许单字词（如 "滚"）命中；len>=1 即可
-                    if len(word_norm) >= 1 and word_norm in text_norm:
-                        matched_word = word
-                        break
+                    if len(word_norm) >= 1:
+                        # ---- 纯英文词（仅 a-z）→ 在原文上做字母边界匹配 ----
+                        # 用原文 text（保留空格/标点）才能正确识别单词边界：
+                        #   · usb 里 sb 前是 u 字母 → 不命中（正确放行 usb 插槽）
+                        #   · "我 sb" / "fuck you" 空格分隔 → 命中
+                        #   · 紧贴汉字如 "我sb"：sb 前是汉字非字母 → 命中
+                        if re.fullmatch(r'[a-z]+', word_norm):
+                            # 词首/词尾不能是英文字母（?<![a-zA-Z]) / (?![a-zA-Z]）
+                            # 小写化原文做匹配；用 re.IGNORECASE 亦无妨（已小写）
+                            _en_pat = rf'(?<![a-zA-Z]){re.escape(word_norm)}(?![a-zA-Z])'
+                            if re.search(_en_pat, text, re.IGNORECASE):
+                                matched_word = word
+                                break
+                        # ---- 中文 / 中英混合词 → 归一化后子串包含匹配 ----
+                        else:
+                            if word_norm in text_norm:
+                                matched_word = word
+                                break
 
         if not matched_word:
             return None
