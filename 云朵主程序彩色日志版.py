@@ -5,6 +5,26 @@ import sys
 import aiohttp
 from notify_manager import KickNotifyManager
 
+# ========== 链接检测正则（必须是完整 URL 才算链接，杜绝「http我去你的」被误判）==========
+import re as _re_url
+# 完整 URL：协议://域名.顶级域 + 可选路径。域名须含点，避免把"http"裸词当链接。
+_完整URL正则 = _re_url.compile(
+    r'https?://[A-Za-z0-9\-._~:/?#\[\]@!$&\'()*+,;=%]+(?:\.[A-Za-z]{2,})[A-Za-z0-9\-._~:/?#\[\]@!$&\'()*+,;=%]*'
+)
+
+
+def _含完整URL(_text: str) -> bool:
+    """判断文本是否包含一个完整可用的 URL（如 https://www.example.com/path）。
+    必须带点号顶级域；裸词"http"、"https:"、"http我去你的"都不算。绝不抛出。"""
+    try:
+        if not _text:
+            return False
+        # 宽松一点：允许域名里也带路径/参数；但至少要有一个"://"后跟含点的内容
+        return bool(_完整URL正则.search(_text))
+    except Exception:
+        return False
+
+
 # ========== B站 API（点歌/解析共用）==========
 try:
     from bilibili_api import video
@@ -7057,13 +7077,18 @@ class MessageHandler:
         print(f"[违禁词🔍] 进入检测: 群={group_id}, 用户={user_id}")
 
         try:
-            # ==================== 0. 强制前置放行：只要包含 http 或 https，立刻跳过违禁词 + AI 审核 ====================
-            # 避免 B 站等链接被误杀，以及防止撤回接口超频（无条件放行，绝不往下走）
+            # ==================== 0. 强制前置放行：仅当包含【完整 URL】才跳过违禁词 + AI 审核 ====================
+            # 裸"http"、"http我去你的"这种不算链接，照常走违禁词检测！
+            # 只有匹配到完整的 https?://域名.顶级域 才算链接，避免 B 站等链接被误杀，
+            # 同时也防止撤回接口超频。
             try:
                 _link_txt = self._extract_pure_text(data) or ""
-                if "http" in _link_txt.lower() or "https" in _link_txt.lower():
-                    print(f"[违禁词检测] 检测到疑似链接，无条件放行: {_link_txt[:50]}")
+                if _含完整URL(_link_txt):
+                    print(f"[违禁词检测] 检测到完整链接，无条件放行: {_link_txt[:50]}")
                     return None
+                elif _link_txt and ("http" in _link_txt.lower()):
+                    # 含"http"但非完整 URL（如"http我去你的"）→ 不满足链接，继续正常违禁词检测
+                    print(f"[违禁词检测] ⚠️ 含'http'但非完整链接（如裸词/辱骂），照常检测: {_link_txt[:50]}")
             except Exception as _e:
                 print(f"[违禁词🔍] 链接前置放行检查异常: {_e}")
 
@@ -19501,7 +19526,7 @@ async def _official_ws_session(handler, openid_map, save_map, intents, label, ga
                                             if not _bw_hit_adapt and hasattr(handler, "_schedule_ai_moderation"):
                                                 _has_img_bw = bool(handler._extract_image_urls(onebot))
                                                 if _bw_text and not _has_img_bw and \
-                                                   not ("http" in _bw_text.lower() or "https" in _bw_text.lower()):
+                                                   not _含完整URL(_bw_text):
                                                     handler._schedule_ai_moderation(str(_gid), _uid, _bw_text, onebot)
                                         else:
                                             print(f"[适配器] ⚠️ 全量消息缺 group_id/user_id，跳过违禁词检测")
@@ -20007,9 +20032,9 @@ async def poll_adapter(handler):
                                     try:
                                         _ai_text = handler._extract_pure_text(data)
                                         _has_img = bool(handler._extract_image_urls(data))
-                                        # 含链接跳过 AI 审核（避免误杀 + 防止超频）
+                                        # 含链接跳过 AI 审核（避免误杀 + 防止超频）；仅完整 URL 才算链接
                                         if _ai_text and not _has_img and \
-                                           not ("http" in _ai_text.lower() or "https" in _ai_text.lower()):
+                                           not _含完整URL(_ai_text):
                                             handler._schedule_ai_moderation(
                                                 str(data.get("group_id", "")),
                                                 str(data.get("user_id", "")),
@@ -20467,4 +20492,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
