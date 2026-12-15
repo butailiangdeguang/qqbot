@@ -188,10 +188,16 @@ class LotterySystem:
                 print(f"[抽签系统] 用户{user_id}今日已抽过{lottery_type}，返回相同结果: {record['result_name']}")
                 return record["result_name"], record["result_desc"], record["score"]
         
-        # 新抽签：随机选择一个结果
+        # ============================================================
+        # 新抽签：最朴素的均匀随机，不设任何权重
+        #   1. 等级：从签文列表等概率随机一个（random.choice 天然均匀）
+        #   2. 运势值：独立 random.randint(0,100)，不与等级强行绑定，
+        #      大吉也可能低分、凶也可能高分，分布最朴素
+        # ============================================================
         config = self.lottery_types.get(lottery_type, self.lottery_types["daily"])
         items = config["items"]
-        result = random.choice(items)
+        result = random.choice(items)                    # 等级等概率
+        score = random.randint(0, 100)                   # 运势值独立均匀随机
         
         # 保存结果
         self.daily_records[key] = {
@@ -199,13 +205,13 @@ class LotterySystem:
             "lottery_type": lottery_type,
             "result_name": result["name"],
             "result_desc": result["desc"],
-            "score": result["score"]
+            "score": score
         }
         self._save_records()
         self._clean_old_records()
         
-        print(f"[抽签系统] 用户{user_id}今日首次抽{lottery_type}，结果: {result['name']}")
-        return result["name"], result["desc"], result["score"]
+        print(f"[抽签系统] 用户{user_id}今日首次抽{lottery_type}，结果: {result['name']} (运势值{score})")
+        return result["name"], result["desc"], score
     
     def _load_font(self):
         """加载字体（极度防呆：优先项目内置可爱字体，逐级降级，绝不抛异常）"""
