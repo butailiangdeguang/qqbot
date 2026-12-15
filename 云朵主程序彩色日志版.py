@@ -16874,110 +16874,127 @@ def calc_md5_10m(data: bytes) -> str:
     return hashlib.md5(chunk).hexdigest()
 
 async def upload_image_official_group(group_openid: str, image_data: bytes, filename: str = "image.jpg"):
+    """群聊上传图片 - file_type=1。
+
+    【超时重试】预上传/上传/合并整条流程最多重试 3 次，每次失败 sleep(2)。
+    任何异常（含 TimeoutError/超时/网络错误）都吞掉并最终返回 None，绝不抛出，
+    避免冒泡到后台发送任务导致整个回复失败。
+    """
     token = ensure_token()
     if not token:
         return None
-    
+
     headers = {"Authorization": f"QQBot {token}", "Content-Type": "application/json"}
-    
+
     file_md5 = calc_md5(image_data)
     file_sha1 = calc_sha1(image_data)
     file_md5_10m = calc_md5_10m(image_data)
     file_size = str(len(image_data))
-    
+
     preupload_url = f"https://api.bot.qq.com/v2/groups/{group_openid}/upload_prepare"
     payload = {
-        "file_type": 1,  # ← 改成 1（图片）
+        "file_type": 1,
         "file_size": file_size,
         "file_name": filename,
         "md5": file_md5,
         "sha1": file_sha1,
-        "md5_10m": file_md5_10m
+        "md5_10m": file_md5_10m,
     }
-    
-    async with aiohttp.ClientSession() as session:
-        async with session.post(preupload_url, json=payload, headers=headers, timeout=10) as resp:
-            if resp.status != 200:
-                text = await resp.text()
-                print(f"[官方适配] ❌ 群聊预上传失败: {resp.status} - {text[:200]}")
-                return None
-            data = await resp.json()
-            upload_id = data.get("upload_id")
-            parts = data.get("parts", [])
-            block_size = data.get("block_size")
-            if not upload_id or not parts:
-                return None
-            presigned_url = parts[0].get("presigned_url")
-            part_index = parts[0].get("index", 1)
-            print(f"[官方适配] ✅ 群聊预上传成功，upload_id: {upload_id}")
-        
+
+    _max_tries = 3
+    _last_err = ""
+    for _try in range(1, _max_tries + 1):
+        _suffix = f"（第{_try}/{_max_tries}次）"
         try:
-            async with session.put(presigned_url, data=image_data, headers={"Content-Type": "application/octet-stream"}) as put_resp:
-                if put_resp.status not in [200, 204]:
-                    text = await put_resp.text()
-                    print(f"[官方适配] ❌ 群聊上传文件内容失败: {put_resp.status} - {text[:200]}")
-                    return None
-                etag = put_resp.headers.get('ETag', '').strip('"')
-                print(f"[官方适配] ✅ 群聊文件内容上传成功, ETag: {etag}")
-        except Exception as e:
-            print(f"[官方适配] ❌ 群聊上传文件内容异常: {e}")
-            return None
-        
-        part_finish_url = f"https://api.bot.qq.com/v2/groups/{group_openid}/upload_part_finish"
-        part_finish_payload = {
-            "upload_id": upload_id,
-            "part_index": part_index,
-            "block_size": block_size,
-            "md5": file_md5
-        }
-        print(f"[官方适配] 📤 群聊分片完成确认: {json.dumps(part_finish_payload, ensure_ascii=False)}")
-        
-        try:
-            async with session.post(part_finish_url, json=part_finish_payload, headers=headers, timeout=10) as pf_resp:
-                if pf_resp.status != 200:
-                    text = await pf_resp.text()
-                    print(f"[官方适配] ❌ 群聊分片完成确认失败: {pf_resp.status} - {text[:200]}")
-                    return None
+            async with aiohttp.ClientSession() as session:
+                async with session.post(preupload_url, json=payload, headers=headers, timeout=15) as resp:
+                    if resp.status != 200:
+                        text = await resp.text()
+                        _last_err = f"预上传 HTTP {resp.status}: {text[:200]}"
+                        print(f"[官方适配] ❌ 群聊预上传失败: {_last_err}{_suffix}")
+                        raise RuntimeError(_last_err)
+                    data = await resp.json()
+                    upload_id = data.get("upload_id")
+                    parts = data.get("parts", [])
+                    block_size = data.get("block_size")
+                    if not upload_id or not parts:
+                        _last_err = "预上传返回空 upload_id/parts"
+                        print(f"[官方适配] ❌ {_last_err}{_suffix}")
+                        raise RuntimeError(_last_err)
+                    presigned_url = parts[0].get("presigned_url")
+                    part_index = parts[0].get("index", 1)
+                    print(f"[官方适配] ✅ 群聊预上传成功，upload_id: {upload_id}{_suffix}")
+
+                async with session.put(presigned_url, data=image_data,
+                                       headers={"Content-Type": "application/octet-stream"},
+                                       timeout=60) as put_resp:
+                    if put_resp.status not in [200, 204]:
+                        text = await put_resp.text()
+                        _last_err = f"内容上传 HTTP {put_resp.status}: {text[:200]}"
+                        print(f"[官方适配] ❌ 群聊上传文件内容失败: {_last_err}{_suffix}")
+                        raise RuntimeError(_last_err)
+                    etag = put_resp.headers.get('ETag', '').strip('"')
+                    print(f"[官方适配] ✅ 群聊文件内容上传成功, ETag: {etag}{_suffix}")
+
+                part_finish_url = f"https://api.bot.qq.com/v2/groups/{group_openid}/upload_part_finish"
+                part_finish_payload = {
+                    "upload_id": upload_id,
+                    "part_index": part_index,
+                    "block_size": block_size,
+                    "md5": file_md5,
+                }
                 try:
-                    resp_text = await pf_resp.text()
-                    if resp_text and resp_text.strip():
-                        print(f"[官方适配] ✅ 群聊分片完成确认响应: {resp_text[:200]}")
+                    async with session.post(part_finish_url, json=part_finish_payload,
+                                            headers=headers, timeout=15) as pf_resp:
+                        if pf_resp.status != 200:
+                            text = await pf_resp.text()
+                            print(f"[官方适配] ❌ 群聊分片完成确认失败: {pf_resp.status} - {text[:200]}{_suffix}")
+                        else:
+                            print(f"[官方适配] ✅ 群聊分片完成确认成功{_suffix}")
+                except Exception as _e_pf:
+                    print(f"[官方适配] ⚠️ 分片确认异常（继续合并）: {_e_pf}{_suffix}")
+
+                print(f"[官方适配] ⏳ 等待服务端处理{_suffix}...")
+                await asyncio.sleep(2)
+
+                finalize_url = f"https://api.bot.qq.com/v2/groups/{group_openid}/files"
+                finalize_payload = {
+                    "file_type": 1,
+                    "upload_id": upload_id,
+                    "srv_send_msg": False,
+                    "file_name": filename,
+                }
+                async with session.post(finalize_url, json=finalize_payload,
+                                        headers=headers, timeout=15) as finalize_resp:
+                    if finalize_resp.status != 200:
+                        text = await finalize_resp.text()
+                        _last_err = f"合并 HTTP {finalize_resp.status}: {text[:200]}"
+                        print(f"[官方适配] ❌ 群聊合并上传失败: {_last_err}{_suffix}")
+                        raise RuntimeError(_last_err)
+                    data = await finalize_resp.json()
+                    file_info = data.get("file_info")
+                    if file_info:
+                        print(f"[官方适配] ✅ 群聊合并上传成功{_suffix}")
+                        return file_info
                     else:
-                        print("[官方适配] ✅ 群聊分片完成确认成功（空响应）")
-                except:
-                    print("[官方适配] ✅ 群聊分片完成确认成功")
-        except Exception as e:
-            print(f"[官方适配] ❌ 群聊分片完成确认异常: {e}")
-            print("[官方适配] ⚠️ 分片确认异常，但继续尝试合并...")
-        
-        print("[官方适配] ⏳ 等待服务端处理...")
-        await asyncio.sleep(2)
-        
-        finalize_url = f"https://api.bot.qq.com/v2/groups/{group_openid}/files"
-        finalize_payload = {
-            "file_type": 1,  # ← 改成 1（图片）
-            "upload_id": upload_id,
-            "srv_send_msg": False,
-            "file_name": filename
-        }
-        
-        try:
-            async with session.post(finalize_url, json=finalize_payload, headers=headers, timeout=10) as finalize_resp:
-                if finalize_resp.status != 200:
-                    text = await finalize_resp.text()
-                    print(f"[官方适配] ❌ 群聊合并上传失败: {finalize_resp.status} - {text[:200]}")
-                    return None
-                data = await finalize_resp.json()
-                file_info = data.get("file_info")
-                if file_info:
-                    print(f"[官方适配] ✅ 群聊合并上传成功")
-                    return file_info
-                else:
-                    print(f"[官方适配] ❌ 群聊未获取到 file_info: {data}")
-                    return None
-        except Exception as e:
-            print(f"[官方适配] ❌ 群聊合并上传异常: {e}")
-            return None
+                        _last_err = f"未获取到 file_info: {data}"
+                        print(f"[官方适配] ❌ 群聊{_last_err}{_suffix}")
+                        raise RuntimeError(_last_err)
+        except (asyncio.TimeoutError, TimeoutError) as _te:
+            _last_err = f"超时({type(_te).__name__})"
+            print(f"[官方适配] ⏱️ 群聊图片上传超时{_suffix}: {_last_err}")
+        except aiohttp.ClientError as _ce:
+            _last_err = f"网络错误({type(_ce).__name__}: {_ce})"
+            print(f"[官方适配] ❌ 群聊图片上传网络错误{_suffix}: {_last_err}")
+        except Exception as _e:
+            _last_err = f"异常({type(_e).__name__}: {_e})"
+            print(f"[官方适配] ❌ 群聊图片上传异常{_suffix}: {_last_err}")
+        # 未成功：等待 2 秒后重试（最后一次不等待）
+        if _try < _max_tries:
+            await asyncio.sleep(2)
+
+    print(f"[官方适配] ❌ 群聊图片上传最终失败（{_max_tries}次均未成功），最后错误: {_last_err}")
+    return None
 
 
 async def upload_image_official(user_openid: str, image_data: bytes, filename: str = "image.jpg"):
