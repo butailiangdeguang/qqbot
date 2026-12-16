@@ -457,7 +457,7 @@ button:hover{border-color:var(--accent);color:var(--accent)}
 </head>
 <body>
 <div id="auth">
-  <div class="auth-card" id="loginPanel">
+  <div class="auth-card" id="loginPanel" style="display:none">
     <h1>☁️ 云朵中控台</h1>
     <h2>登录</h2>
     <p class="auth-hint">请输入管理员密码</p>
@@ -472,6 +472,11 @@ button:hover{border-color:var(--accent);color:var(--accent)}
     <input type="password" id="pwdReg" placeholder="设置密码" onkeydown="if(event.key==='Enter')doRegister()">
     <button onclick="doRegister()">创建密码并进入</button>
     <div class="auth-msg" id="regMsg"></div>
+  </div>
+  <div class="auth-card" id="authLoading" style="display:block">
+    <h1>☁️ 云朵中控台</h1>
+    <h2>正在检查认证状态...</h2>
+    <p class="auth-hint">请稍候</p>
   </div>
 </div>
 <div id="app">
@@ -494,8 +499,8 @@ function api(url,opt={}){
   opt.headers=Object.assign({'Content-Type':'application/json'},opt.headers||{});
   return fetch(url+sep+'sid='+encodeURIComponent(sid),opt).then(r=>r.json()).catch(()=>({ok:false,error:'网络错误'}));
 }
-function showLogin(){ document.getElementById('loginPanel').style.display='block'; document.getElementById('regPanel').style.display='none'; }
-function showRegister(){ document.getElementById('loginPanel').style.display='none'; document.getElementById('regPanel').style.display='block'; }
+function showLogin(){ document.getElementById('authLoading').style.display='none'; document.getElementById('loginPanel').style.display='block'; document.getElementById('regPanel').style.display='none'; }
+function showRegister(){ document.getElementById('authLoading').style.display='none'; document.getElementById('loginPanel').style.display='none'; document.getElementById('regPanel').style.display='block'; }
 async function checkAuth(){
   // 有 sid 先尝试直接进入
   if(sid){ const chk=await api('/api/groups'); if(chk.ok){ showApp(); return; } }
