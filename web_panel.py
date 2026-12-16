@@ -130,6 +130,11 @@ def push_message(onebot: dict):
     """主程序消息钩子：把一条 OneBot 格式的群消息推入缓存队列。失败静默。"""
     try:
         _queue.put(onebot)
+        try:
+            _t = str((onebot.get("message") or "")[:20])
+            print(f"[中控台] 📥 收到推送: group={onebot.get('group_id')} text={_t!r}")
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -149,6 +154,10 @@ def _store_message(onebot: dict):
     try:
         sender = onebot.get("sender") or {}
         msg = onebot.get("message")
+        try:
+            print(f"[中控台] 💾 缓存消息: {str(msg)[:20]!r} 当前{len(_msgs)}条")
+        except Exception:
+            pass
         images, videos, text_parts = [], [], []
         if isinstance(msg, list):
             for seg in msg:
