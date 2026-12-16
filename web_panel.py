@@ -28,7 +28,8 @@ from urllib.parse import urlparse, parse_qs
 
 # ==================== 常量 ====================
 HOST = "127.0.0.1"
-PORT = 8088
+# 端口：默认 8088，可用环境变量 WEB_PANEL_PORT 覆盖（便于测试/部署避开端口冲突）
+PORT = int(os.environ.get("WEB_PANEL_PORT", "8088") or 8088)
 MAX_MESSAGES = 500          # 缓存最近 500 条
 SALT_BYTES = 16
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
@@ -426,7 +427,7 @@ body{background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,Segoe UI,M
 .auth-card input:focus{outline:none;border-color:var(--accent)}
 .auth-card button{width:100%;background:var(--accent);color:#fff;border:none;padding:11px;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600}
 .auth-card button:hover{opacity:.9}
-.auth-msg{font-size:13px;margin-top:10px;text-align:center;min-height:20px}
+.auth-hint{font-size:12px;color:var(--muted);margin-bottom:12px;text-align:center}.auth-msg{font-size:13px;margin-top:10px;text-align:center;min-height:20px}
 .auth-msg.err{color:var(--red)}
 .auth-msg.ok{color:var(--green)}
 #app{display:none;height:100vh;padding:16px;flex-direction:column}
@@ -456,12 +457,21 @@ button:hover{border-color:var(--accent);color:var(--accent)}
 </head>
 <body>
 <div id="auth">
-  <div class="auth-card">
+  <div class="auth-card" id="loginPanel">
     <h1>☁️ 云朵中控台</h1>
-    <h2 id="authTitle">验证身份</h2>
-    <input type="password" id="pwd" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitAuth()">
-    <button id="authBtn" onclick="submitAuth()">登录</button>
-    <div class="auth-msg" id="authMsg"></div>
+    <h2>登录</h2>
+    <p class="auth-hint">请输入管理员密码</p>
+    <input type="password" id="pwdLogin" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
+    <button onclick="doLogin()">登录</button>
+    <div class="auth-msg" id="loginMsg"></div>
+  </div>
+  <div class="auth-card" id="regPanel" style="display:none">
+    <h1>☁️ 云朵中控台</h1>
+    <h2>首次设置管理员密码</h2>
+    <p class="auth-hint">当前系统尚未设置密码，请创建管理员密码（至少 4 位）</p>
+    <input type="password" id="pwdReg" placeholder="设置密码" onkeydown="if(event.key==='Enter')doRegister()">
+    <button onclick="doRegister()">创建密码并进入</button>
+    <div class="auth-msg" id="regMsg"></div>
   </div>
 </div>
 <div id="app">
@@ -484,20 +494,29 @@ function api(url,opt={}){
   opt.headers=Object.assign({'Content-Type':'application/json'},opt.headers||{});
   return fetch(url+sep+'sid='+encodeURIComponent(sid),opt).then(r=>r.json()).catch(()=>({ok:false,error:'网络错误'}));
 }
+function showLogin(){ document.getElementById('loginPanel').style.display='block'; document.getElementById('regPanel').style.display='none'; }
+function showRegister(){ document.getElementById('loginPanel').style.display='none'; document.getElementById('regPanel').style.display='block'; }
 async function checkAuth(){
+  // 有 sid 先尝试直接进入
+  if(sid){ const chk=await api('/api/groups'); if(chk.ok){ showApp(); return; } }
   const r=await api('/api/auth/status');
-  const title=document.getElementById('authTitle'), btn=document.getElementById('authBtn');
-  if(r.registered){ title.textContent='登录'; btn.textContent='登录'; }
-  else{ title.textContent='首次使用，请设置密码'; btn.textContent='设置并进入'; }
+  if(r.ok && r.registered){ showLogin(); }
+  else if(r.ok){ showRegister(); }   // 未注册 → 显示首次设置界面
+  else{ showLogin(); }                // status 失败 → 保守显示登录
 }
-async function submitAuth(){
-  const pwd=document.getElementById('pwd').value, msg=document.getElementById('authMsg');
+async function doLogin(){
+  const pwd=document.getElementById('pwdLogin').value, msg=document.getElementById('loginMsg');
   if(!pwd){ msg.textContent='请输入密码'; msg.className='auth-msg err'; return; }
-  const status=await api('/api/auth/status');
-  const url=status.registered?'/api/auth/login':'/api/auth/register';
-  const r=await api(url,{method:'POST',body:JSON.stringify({password:pwd})});
+  const r=await api('/api/auth/login',{method:'POST',body:JSON.stringify({password:pwd})});
   if(r.ok && r.sid){ sid=r.sid; localStorage.setItem('wp_sid',sid); showApp(); }
-  else{ msg.textContent=r.error||'操作失败'; msg.className='auth-msg err'; }
+  else{ msg.textContent=r.error||'登录失败'; msg.className='auth-msg err'; }
+}
+async function doRegister(){
+  const pwd=document.getElementById('pwdReg').value, msg=document.getElementById('regMsg');
+  if(pwd.length<4){ msg.textContent='密码至少 4 位'; msg.className='auth-msg err'; return; }
+  const r=await api('/api/auth/register',{method:'POST',body:JSON.stringify({password:pwd})});
+  if(r.ok && r.sid){ sid=r.sid; localStorage.setItem('wp_sid',sid); showApp(); }
+  else{ msg.textContent=r.error||'设置失败'; msg.className='auth-msg err'; }
 }
 function logout(){ sid=''; localStorage.removeItem('wp_sid'); location.reload(); }
 async function showApp(){
@@ -539,11 +558,7 @@ async function loadGroups(){
   const r=await api('/api/groups');
   if(r.ok&&r.groups){const sel=document.getElementById('gid'),cur=sel.value;sel.innerHTML='<option value="">全部群</option>'+r.groups.map(g=>'<option value="'+esc(g)+'">'+esc(g)+'</option>').join('');sel.value=cur;}
 }
-(async function init(){
-  const r=await api('/api/auth/status');
-  if(r.ok&&r.registered&&sid){ const chk=await api('/api/groups'); if(chk.ok){ showApp(); return; } }
-  checkAuth();
-})();
+(async function init(){ checkAuth(); })();
 </script>
 </body>
 </html>
