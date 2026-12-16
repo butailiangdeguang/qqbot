@@ -7661,17 +7661,14 @@ class MessageHandler:
         # ===== 视觉审核强化：不只判画面，还要提取图中文字，识别谐音辱骂/阴阳怪气 =====
         # 视觉大模型先把图里所有文字抠出来，再结合本地词库二次匹配，命中即违规。
         _vision_tip = (
-            "你是一名严格的群聊图片审查员。请先【仔细识别并提取这张图片中的所有文字】，"
-            "再综合判断。需要拦截的情况包括：\n"
-            "1. 画面本身色情、暴力、血腥、恐怖。\n"
-            "2. 图中文字包含辱骂、脏话、人身攻击，或谐音辱骂（如“扎啤”“扎啤吧”“杂皮”“咋皮”"
-            "是“傻逼/傻逼吧”的谐音；还有“沙雕”“是给”“nmsl”“sb”等）。\n"
-            "3. 阴阳怪气、含沙射影的嘲讽辱骂。\n"
+            "你是一名严格的群聊图片审查员。先识别并提取图片中出现的所有文字，再综合判断。\n"
+            "违规情形：画面色情/暴力/血腥，或图中文字含辱骂脏话、谐音辱骂"
+            "（“扎啤”“扎啤吧”“杂皮”“咋皮”=“傻逼/傻逼吧”；“看片”=擦边；“沙雕”“是给”“nmsl”“sb”等）、阴阳怪气。\n"
             "\n"
-            "输出格式（严格二选一）：\n"
-            "· 若图片或其文字明显违规，先输出【违规文字】再输出 YES。\n"
-            "· 若图片和文字都正常，只输出 NO。\n"
-            "务必把识别到的关键文字原样输出，不要省略。"
+            "【输出格式】必须严格两行，禁止任何解释、吐槽或多余内容：\n"
+            "第一行：原样列出图中识别出的所有文字（没有文字就输出 无）。\n"
+            "第二行：只输出一个词——若违规输出 YES，否则输出 NO。\n"
+            "绝对禁止输出“【违规文字】老弟别逗我笑”这类自由发挥。"
         )
         payload = {
             "model": cfg["model"],
@@ -7690,7 +7687,7 @@ class MessageHandler:
                     ],
                 }
             ],
-            "max_tokens": 200,
+            "max_tokens": 300,
             "temperature": 0,
         }
         headers = {
@@ -7717,28 +7714,59 @@ class MessageHandler:
                         pass
                     print(f"[图片审核] 模型回复: {answer[:120]!r}")
 
-                    # ===== 双通道判定 =====
-                    # ① 模型明确回复 YES（画面/文字违规）
-                    _violate = ("YES" in answer)
-                    # ② 【关键】从模型回复里抠出识别到的文字，用本地词库二次匹配。
-                    #    即使模型没判 YES，只要图中文字命中谐音辱骂词（扎啤/杂皮/咋皮/是给/sb等）也违规。
+                    # ============================================================
+                    # 解析模型回复（严格可信，拒绝自由发挥吐槽）
+                    # 格式：第一行=识别出的文字，第二行=YES/NO
+                    # ============================================================
+                    import re as _re_img
+                    _violate = False
                     _ocr_hit = ""
-                    if not _violate:
-                        try:
-                            import re as _re_ocr
-                            _ocr_text = _re_ocr.sub(r'(?i)\bYES\b|\bNO\b|\s+', '', answer)
-                            _bwd = getattr(self, "banned_word_detector", None)
-                            if _bwd is not None and _ocr_text:
-                                _words = list(getattr(_bwd, "words", []) or [])
-                                for _w in sorted(_words, key=len, reverse=True):
-                                    if _w and _w.lower() in _ocr_text.lower():
-                                        _ocr_hit = _w
-                                        break
-                            if _ocr_hit:
+                    _lines = [ln.strip() for ln in answer.split("\n") if ln.strip()]
+
+                    # ① 取出"识别文字"（第一行，去掉 YES/NO/空白；便于本地词库匹配）
+                    _ocr_text = ""
+                    for _ln in _lines:
+                        _cand = _re_img.sub(r'(?i)\bYES\b|\bNO\b|\s+', '', _ln)
+                        if _cand:
+                            _ocr_text += _cand
+                    # ② 本地词库前置匹配：OCR 文字命中谐音/脏话词 → 直接违规（不看画面判定）
+                    _bwd_img = getattr(self, "banned_word_detector", None)
+                    if _bwd_img is not None and _ocr_text:
+                        _words_img = list(getattr(_bwd_img, "words", []) or [])
+                        for _w in sorted(_words_img, key=len, reverse=True):
+                            if _w and _w.lower() in _ocr_text.lower():
+                                _ocr_hit = _w
                                 _violate = True
-                                print(f"[图片审核] 🚨 图中文字命中词库: {_ocr_hit!r}")
-                        except Exception as _e_ocr:
-                            print(f"[图片审核] ⚠️ 文字二次匹配异常: {_e_ocr}")
+                                print(f"[图片审核] 🚨 OCR文字命中本地词库: {_ocr_hit!r}")
+                                break
+                    # ③ 严格判定：必须是"文字行 + 独立 YES/NO 行"两行结构
+                    if not _violate:
+                        # 去掉第一行（识别文字）后，剩下的行去掉空白/标点必须是纯 YES 或纯 NO
+                        _rest = _lines[1:] if len(_lines) > 1 else []
+                        if len(_rest) == 1:
+                            _last = _re_img.sub(r'[^A-Za-z]', '', _rest[0]).upper()
+                            if _last == "YES":
+                                _violate = True
+                            elif _last == "NO":
+                                _violate = False
+                            else:
+                                # 第二行不是纯 YES/NO（夹杂吐槽）→ 从严拦截
+                                print(f"[图片审核] ⚠️ 模型第二行非纯YES/NO，从严拦截: {answer[:120]!r}")
+                                _violate = True
+                        elif len(_rest) == 0:
+                            # 单行回复：必须是纯 YES/NO（去掉空白后只有 YES 或 NO），否则视为夹杂吐槽，从严拦截
+                            _raw_single = _lines[0].replace(" ", "").strip().upper() if _lines else ""
+                            if _raw_single == "YES":
+                                _violate = True
+                            elif _raw_single == "NO":
+                                _violate = False
+                            else:
+                                print(f"[图片审核] ⚠️ 模型单行回复夹杂内容，从严拦截: {answer[:120]!r}")
+                                _violate = True
+                        else:
+                            # 超过两行（夹杂吐槽）→ 从严拦截
+                            print(f"[图片审核] ⚠️ 模型回复多行夹杂吐槽，从严拦截: {answer[:120]!r}")
+                            _violate = True
 
                     if not _violate:
                         print("[图片审核] ✅ 判定安全，放行")
