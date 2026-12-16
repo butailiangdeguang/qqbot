@@ -548,7 +548,7 @@ function renderMsg(m){
   return '<div class="msg'+(m.recalled?' recalled':'')+'"><div class="head"><span><span class="nick">'+esc(m.nickname)+'</span>('+esc(m.user_id)+')</span><span>群 '+esc(m.group_id)+' · '+esc(m.time)+'</span></div>'+
     '<div class="t">'+esc(m.text)+'</div>'+(imgs?'<div class="imgs">'+imgs+'</div>':'')+
     '<div class="meta">'+recTag+'<span>ID: '+esc(m.msg_id)+'</span>'+
-    '<button class="btn-red" onclick="recall(\''+esc(m.group_id)+'\',\''+esc(m.msg_id)+'\',this)">撤回</button></div></div>';
+    '<button class="btn-red" onclick="recall('+esc(m.group_id)+','+esc(m.msg_id)+',this)">撤回</button></div></div>';
 }
 async function recall(gid,mid,btn){
   if(!mid){alert('该消息无ID');return;}
