@@ -7658,6 +7658,21 @@ class MessageHandler:
         img_url = img_urls[0]
         print(f"[图片审核] 提交视觉模型: {img_url[:80]}...")
 
+        # ===== 视觉审核强化：不只判画面，还要提取图中文字，识别谐音辱骂/阴阳怪气 =====
+        # 视觉大模型先把图里所有文字抠出来，再结合本地词库二次匹配，命中即违规。
+        _vision_tip = (
+            "你是一名严格的群聊图片审查员。请先【仔细识别并提取这张图片中的所有文字】，"
+            "再综合判断。需要拦截的情况包括：\n"
+            "1. 画面本身色情、暴力、血腥、恐怖。\n"
+            "2. 图中文字包含辱骂、脏话、人身攻击，或谐音辱骂（如“扎啤”“扎啤吧”“杂皮”“咋皮”"
+            "是“傻逼/傻逼吧”的谐音；还有“沙雕”“是给”“nmsl”“sb”等）。\n"
+            "3. 阴阳怪气、含沙射影的嘲讽辱骂。\n"
+            "\n"
+            "输出格式（严格二选一）：\n"
+            "· 若图片或其文字明显违规，先输出【违规文字】再输出 YES。\n"
+            "· 若图片和文字都正常，只输出 NO。\n"
+            "务必把识别到的关键文字原样输出，不要省略。"
+        )
         payload = {
             "model": cfg["model"],
             "messages": [
@@ -7670,13 +7685,12 @@ class MessageHandler:
                         },
                         {
                             "type": "text",
-                            "text": ("请判断这张图片是否包含辱骂、色情、暴力的文字或画面。"
-                                      "如果有，回复 YES；如果没有，回复 NO。"),
+                            "text": _vision_tip,
                         },
                     ],
                 }
             ],
-            "max_tokens": 10,
+            "max_tokens": 200,
             "temperature": 0,
         }
         headers = {
@@ -7701,9 +7715,32 @@ class MessageHandler:
                         answer = res_json["choices"][0]["message"]["content"].strip().upper()
                     except (KeyError, IndexError, TypeError):
                         pass
-                    print(f"[图片审核] 模型回复: {answer[:50]!r}")
+                    print(f"[图片审核] 模型回复: {answer[:120]!r}")
 
-                    if "YES" not in answer:
+                    # ===== 双通道判定 =====
+                    # ① 模型明确回复 YES（画面/文字违规）
+                    _violate = ("YES" in answer)
+                    # ② 【关键】从模型回复里抠出识别到的文字，用本地词库二次匹配。
+                    #    即使模型没判 YES，只要图中文字命中谐音辱骂词（扎啤/杂皮/咋皮/是给/sb等）也违规。
+                    _ocr_hit = ""
+                    if not _violate:
+                        try:
+                            import re as _re_ocr
+                            _ocr_text = _re_ocr.sub(r'(?i)\bYES\b|\bNO\b|\s+', '', answer)
+                            _bwd = getattr(self, "banned_word_detector", None)
+                            if _bwd is not None and _ocr_text:
+                                _words = list(getattr(_bwd, "words", []) or [])
+                                for _w in sorted(_words, key=len, reverse=True):
+                                    if _w and _w.lower() in _ocr_text.lower():
+                                        _ocr_hit = _w
+                                        break
+                            if _ocr_hit:
+                                _violate = True
+                                print(f"[图片审核] 🚨 图中文字命中词库: {_ocr_hit!r}")
+                        except Exception as _e_ocr:
+                            print(f"[图片审核] ⚠️ 文字二次匹配异常: {_e_ocr}")
+
+                    if not _violate:
                         print("[图片审核] ✅ 判定安全，放行")
                         return
 
