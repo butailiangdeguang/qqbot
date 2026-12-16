@@ -4,20 +4,22 @@ web_panel.py — 本地群消息网页中控台（独立模块，零侵入主程
 
 特性：
   · 只监听 127.0.0.1:3001（本地回环），绝不对外网开放
-  · HMAC-SHA256 动态时间窗口 Token 鉴权（前后各 1 窗口宽容）
+  · 密码登录（HMAC-SHA256 加盐哈希存储，绝不存明文；首次访问引导注册）
   · 内存环形缓存最近 500 条群消息
   · 撤回 / 发送操作走主程序现有官方 API 封装（由主程序注册回调）
   · 崩溃不影响主程序（daemon 线程 + 全程 try/except）
 
 主程序接入（共 2 处，均不破坏核心逻辑）：
-  1) start_bot() 内注册：   web_panel.start(loop, recall_fn, send_fn, group_openid_resolver)
-  2) 消息接收处钩子：       web_panel.push_message(onebot)
+  1) official_bot_main() 内注册： web_panel.start(loop, recall_fn, send_fn, group_openid_resolver)
+  2) 消息接收处钩子：          web_panel.push_message(onebot)
 """
 import os
 import json
 import hmac
 import hashlib
 import time
+import base64
+import secrets
 import threading
 import queue
 import asyncio
@@ -26,67 +28,105 @@ from urllib.parse import urlparse, parse_qs
 
 # ==================== 常量 ====================
 HOST = "127.0.0.1"
-PORT = 3001
+PORT = 8088
 MAX_MESSAGES = 500          # 缓存最近 500 条
-WINDOW_SECONDS = 300        # 时间窗口 5 分钟
-TOKEN_LEN = 32              # 截取前 32 位十六进制
+SALT_BYTES = 16
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
 # ==================== 全局状态 ====================
-_SECRET = None              # web_panel_secret（从 config.json 读取，不存在则生成）
+_sessions = set()           # 已登录的 session token
 _msgs = []                  # 环形消息缓存
 _lock = threading.Lock()
 _queue = queue.Queue()      # 消息推送队列
 _srv = None                 # HTTP server
 _loop = None                # 主事件循环
-_recall_fn = None           # 撤回回调：recall_fn(group_openid, message_id) -> (bool, err)
-_send_fn = None             # 发送回调：send_fn(text, group_openid=..., user_openid=...)
+_recall_fn = None           # 撤回回调
+_send_fn = None             # 发送回调
 _group_openid_resolver = None  # 数字群号 -> group_openid
 
 
-# ==================== 密钥 / Token ====================
-def _load_or_create_secret():
-    """从 config.json 读取 web_panel_secret，不存在则生成 32 位随机串并保存。绝不提交 Git。"""
-    global _SECRET
+# ==================== 密码哈希（HMAC-SHA256 加盐，不存明文）====================
+def _load_password_hash():
+    """从 config.json 读取密码哈希，格式：salt_base64:hash_hex。未设置返回 ""。"""
     try:
         cfg = {}
         if os.path.exists(CONFIG_PATH):
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
-        if not cfg.get("web_panel_secret"):
-            cfg["web_panel_secret"] = os.urandom(32).hex()[:32]
-            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-        _SECRET = str(cfg.get("web_panel_secret", ""))
-        print(f"[中控台] 🔑 web_panel_secret 就绪（已写入 config.json，未提交 Git）")
+        return str(cfg.get("web_panel_password_hash", "") or "")
+    except Exception:
+        return ""
+
+
+def _save_password_hash(salt_b64: str, hash_hex: str):
+    """把密码哈希写入 config.json（salt_base64:hash_hex）。"""
+    try:
+        cfg = {}
+        if os.path.exists(CONFIG_PATH):
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+        cfg["web_panel_password_hash"] = f"{salt_b64}:{hash_hex}"
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        return True
     except Exception as e:
-        # 兜底：拿不到就生成临时密钥（仅本次进程有效）
-        _SECRET = os.urandom(32).hex()[:32]
-        print(f"[中控台] ⚠️ 读取 config.json 失败，使用临时密钥: {e}")
-
-
-def _compute_token(window: int) -> str:
-    """计算指定时间窗口的 Token。"""
-    msg = str(window).encode("utf-8")
-    digest = hmac.new(_SECRET.encode("utf-8"), msg, hashlib.sha256).hexdigest()
-    return digest[:TOKEN_LEN]
-
-
-def _verify_token(token: str) -> bool:
-    """校验 Token：允许当前窗口及前后各 1 个窗口。"""
-    if not token or not _SECRET:
+        print(f"[中控台] ⚠️ 保存密码哈希失败: {e}")
         return False
-    now_window = int(time.time() // WINDOW_SECONDS)
-    for w in (now_window - 1, now_window, now_window + 1):
-        if hmac.compare_digest(token, _compute_token(w)):
-            return True
-    return False
+
+
+def _hash_password(password: str, salt_b64: str = None) -> tuple:
+    """HMAC-SHA256 加盐哈希。返回 (salt_base64, hash_hex)。"""
+    if salt_b64 is None:
+        salt = os.urandom(SALT_BYTES)
+        salt_b64 = base64.b64encode(salt).decode("ascii")
+    else:
+        salt = base64.b64decode(salt_b64.encode("ascii"))
+    digest = hmac.new(salt, password.encode("utf-8"), hashlib.sha256).hexdigest()
+    return salt_b64, digest
+
+
+def is_registered() -> bool:
+    """是否已设置密码。"""
+    return bool(_load_password_hash())
+
+
+def register_password(password: str) -> bool:
+    """首次设置密码（无密码时才允许）。返回成功与否。"""
+    if not password or len(password) < 4:
+        return False
+    if is_registered():
+        return False
+    salt_b64, h = _hash_password(password)
+    return _save_password_hash(salt_b64, h)
+
+
+def verify_password(password: str) -> bool:
+    """校验密码。失败静默。"""
+    stored = _load_password_hash()
+    if not stored:
+        return False
+    try:
+        salt_b64, expect = stored.split(":", 1)
+        _, got = _hash_password(password, salt_b64)
+        return hmac.compare_digest(got, expect)
+    except Exception:
+        return False
+
+
+def _new_session() -> str:
+    """生成一个新会话 token 并登记。"""
+    sid = secrets.token_hex(24)
+    _sessions.add(sid)
+    return sid
+
+
+def _valid_session(sid: str) -> bool:
+    return bool(sid) and sid in _sessions
 
 
 # ==================== 消息缓存 ====================
 def push_message(onebot: dict):
-    """主程序消息钩子：把一条 OneBot 格式的群消息推入缓存队列。
-    失败静默，绝不影响主程序。"""
+    """主程序消息钩子：把一条 OneBot 格式的群消息推入缓存队列。失败静默。"""
     try:
         _queue.put(onebot)
     except Exception:
@@ -94,7 +134,6 @@ def push_message(onebot: dict):
 
 
 def _consume_queue():
-    """后台线程：从队列取消息写入环形缓存。"""
     while True:
         try:
             onebot = _queue.get(timeout=1)
@@ -109,9 +148,7 @@ def _store_message(onebot: dict):
     try:
         sender = onebot.get("sender") or {}
         msg = onebot.get("message")
-        # 提取图片/视频链接 + 纯文本
-        images, videos = [], []
-        text_parts = []
+        images, videos, text_parts = [], [], []
         if isinstance(msg, list):
             for seg in msg:
                 seg = seg or {}
@@ -138,7 +175,6 @@ def _store_message(onebot: dict):
                         images.append(u)
                 elif isinstance(a, str):
                     images.append(a)
-
         entry = {
             "time": time.strftime("%H:%M:%S"),
             "group_id": str(onebot.get("group_id", "")),
@@ -179,7 +215,6 @@ def register_handlers(loop, recall_fn, send_fn, group_openid_resolver=None):
 
 
 def _run_coro(coro, timeout=15):
-    """把协程调度到主事件循环执行，返回结果或 (False, err)。"""
     if _loop is None or _loop.is_closed():
         return False, "主事件循环不可用"
     try:
@@ -197,7 +232,6 @@ def _resolve_group_openid(group_id: str):
                 return v
         except Exception:
             pass
-    # 兜底：从缓存消息反查
     with _lock:
         for m in reversed(_msgs):
             if m["group_id"] == str(group_id) and m["group_openid"]:
@@ -206,7 +240,6 @@ def _resolve_group_openid(group_id: str):
 
 
 def do_recall(group_id: str, msg_id: str):
-    """按消息 ID 撤回（需主事件循环调度主程序撤回接口）。"""
     if not msg_id:
         return False, "缺少消息 ID"
     goid = _resolve_group_openid(group_id)
@@ -218,7 +251,6 @@ def do_recall(group_id: str, msg_id: str):
 
 
 def do_send(group_id: str, text: str):
-    """以机器人身份发送文本到群。优先被动回复，无 msg_id 走主动消息。"""
     if not text or not text.strip():
         return False, "发送内容为空"
     goid = _resolve_group_openid(group_id)
@@ -230,20 +262,17 @@ def do_send(group_id: str, text: str):
 
 
 # ==================== HTTP Handler ====================
-def _check_auth(query) -> bool:
-    token = ""
-    if "token" in query:
-        token = query["token"][0] if query["token"] else ""
-    if not token:
-        auth = getattr(query, "auth", None)
-        if auth:
-            token = auth[0] if auth else ""
-    return _verify_token(token)
+def _extract_sid(query) -> str:
+    if "sid" in query:
+        v = query["sid"][0] if query["sid"] else ""
+        if v:
+            return v
+    return ""
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
-        pass  # 静默，不刷控制台
+        pass
 
     def _send_json(self, obj, status=200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -268,10 +297,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         path = parsed.path
-        if path == "/" or path == "/index.html":
-            if not _check_auth(query):
-                self._send_json({"ok": False, "error": "未授权或 Token 失效，请带 ?token=xxx 访问"}, 401)
-                return
+
+        if path in ("/", "/index.html"):
+            # 返回登录/注册页（前端按已注册状态切换）
             body = INDEX_HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -279,23 +307,25 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        elif path == "/api/messages":
-            if not _check_auth(query):
-                self._send_json({"ok": False, "error": "未授权"}, 401)
-                return
+
+        # ===== 认证接口（GET，不要求登录）=====
+        if path == "/api/auth/status":
+            self._send_json({"ok": True, "registered": is_registered()})
+            return
+
+        if not _valid_session(_extract_sid(query)):
+            self._send_json({"ok": False, "error": "未登录"}, 401)
+            return
+
+        if path == "/api/messages":
             limit = int(query.get("limit", ["200"])[0]) if query.get("limit") else 200
             group_filter = query.get("group", [""])[0] if query.get("group") else ""
             search = query.get("q", [""])[0] if query.get("q") else ""
             self._send_json({"ok": True, "messages": get_messages(limit, group_filter, search)})
-            return
         elif path == "/api/groups":
-            if not _check_auth(query):
-                self._send_json({"ok": False, "error": "未授权"}, 401)
-                return
             with _lock:
                 groups = sorted({m["group_id"] for m in _msgs if m["group_id"]})
             self._send_json({"ok": True, "groups": groups})
-            return
         else:
             self._send_json({"ok": False, "error": "not found"}, 404)
 
@@ -304,31 +334,62 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         path = parsed.path
-        if not _check_auth(query):
-            self._send_json({"ok": False, "error": "未授权"}, 401)
-            return
         body = self._read_body()
+
+        # ===== 认证接口（不要求登录）=====
+        if path == "/api/auth/status":
+            self._send_json({"ok": True, "registered": is_registered()})
+            return
+        if path == "/api/auth/register":
+            if is_registered():
+                self._send_json({"ok": False, "error": "已设置密码，请直接登录"}, 409)
+                return
+            pwd = str(body.get("password", ""))
+            if len(pwd) < 4:
+                self._send_json({"ok": False, "error": "密码至少 4 位"}, 400)
+                return
+            if register_password(pwd):
+                sid = _new_session()
+                self._send_json({"ok": True, "sid": sid})
+            else:
+                self._send_json({"ok": False, "error": "设置失败"}, 500)
+            return
+        if path == "/api/auth/login":
+            pwd = str(body.get("password", ""))
+            if verify_password(pwd):
+                sid = _new_session()
+                self._send_json({"ok": True, "sid": sid})
+            else:
+                self._send_json({"ok": False, "error": "密码错误"}, 401)
+            return
+        if path == "/api/auth/logout":
+            sid = _extract_sid(query)
+            if sid in _sessions:
+                _sessions.discard(sid)
+            self._send_json({"ok": True})
+            return
+
+        # ===== 业务接口（需登录）=====
+        if not _valid_session(_extract_sid(query)):
+            self._send_json({"ok": False, "error": "未登录"}, 401)
+            return
         if path == "/api/recall":
             ok, err = do_recall(str(body.get("group_id", "")), str(body.get("msg_id", "")))
             self._send_json({"ok": ok, "error": err})
-            return
         elif path == "/api/send":
             ok, err = do_send(str(body.get("group_id", "")), str(body.get("text", "")))
             self._send_json({"ok": ok, "error": err})
-            return
         else:
             self._send_json({"ok": False, "error": "not found"}, 404)
 
 
 # ==================== 启动 ====================
 def start(loop=None, recall_fn=None, send_fn=None, group_openid_resolver=None):
-    """启动中控台（幂等）。主程序在 start_bot() 里调用本函数。
-    loop: 主事件循环；recall_fn/send_fn: 撤回/发送回调；group_openid_resolver: 数字群号->openid。"""
+    """启动中控台（幂等）。主程序在 official_bot_main() 里调用本函数。"""
     global _srv
     if _srv is not None:
         print("[中控台] ✅ 已运行，跳过重复启动")
         return
-    _load_or_create_secret()
     if loop:
         register_handlers(loop, recall_fn, send_fn, group_openid_resolver)
 
@@ -336,20 +397,17 @@ def start(loop=None, recall_fn=None, send_fn=None, group_openid_resolver=None):
         try:
             global _srv
             _srv = ThreadingHTTPServer((HOST, PORT), Handler)
-            print(f"[中控台] ✅ 本地网页监控服务已连接: http://{HOST}:{PORT}")
+            state = "已注册，直接登录" if is_registered() else "未注册，首次访问将引导设置密码"
+            print(f"[中控台] ✅ 本地网页监控服务已连接: http://{HOST}:{PORT}  （{state}）")
             _srv.serve_forever()
         except Exception as e:
             print(f"[中控台] ❌ 启动失败（不影响主程序）: {e}")
 
-    # 消息消费线程
-    _ct = threading.Thread(target=_consume_queue, daemon=True)
-    _ct.start()
-    # HTTP 服务器线程
-    _st = threading.Thread(target=_run_server, daemon=True)
-    _st.start()
+    threading.Thread(target=_consume_queue, daemon=True).start()
+    threading.Thread(target=_run_server, daemon=True).start()
 
 
-# ==================== 前端 HTML（极简深色风）====================
+# ==================== 前端 HTML（深色 + 登录/注册页）====================
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -359,111 +417,133 @@ INDEX_HTML = """<!DOCTYPE html>
 <style>
 :root{--bg:#0d1117;--card:#161b22;--border:#30363d;--fg:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--red:#f85149;--green:#3fb950}
 *{margin:0;padding:0;box-sizing:border-box}
-body{background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,Segoe UI,Microsoft YaHei,sans-serif;padding:16px;height:100vh;display:flex;flex-direction:column}
+body{background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,Segoe UI,Microsoft YaHei,sans-serif}
+#auth{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg)}
+.auth-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:32px;width:320px}
+.auth-card h1{font-size:18px;color:var(--accent);margin-bottom:20px;text-align:center}
+.auth-card h2{font-size:14px;color:var(--muted);margin-bottom:12px;text-align:center;font-weight:normal}
+.auth-card input{width:100%;background:var(--bg);border:1px solid var(--border);color:var(--fg);padding:10px;border-radius:8px;margin-bottom:12px;font-size:14px}
+.auth-card input:focus{outline:none;border-color:var(--accent)}
+.auth-card button{width:100%;background:var(--accent);color:#fff;border:none;padding:11px;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600}
+.auth-card button:hover{opacity:.9}
+.auth-msg{font-size:13px;margin-top:10px;text-align:center;min-height:20px}
+.auth-msg.err{color:var(--red)}
+.auth-msg.ok{color:var(--green)}
+#app{display:none;height:100vh;padding:16px;flex-direction:column}
 h1{font-size:18px;margin-bottom:12px;color:var(--accent)}
 h1 small{font-size:12px;color:var(--muted);font-weight:normal}
 .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 input,select{background:var(--card);border:1px solid var(--border);color:var(--fg);padding:6px 10px;border-radius:6px;font-size:13px}
-input:focus,select:focus{outline:none;border-color:var(--accent)}
 input[type=text]{width:200px}
 button{background:var(--card);border:1px solid var(--border);color:var(--fg);padding:6px 12px;border-radius:6px;cursor:pointer;font-size:13px}
 button:hover{border-color:var(--accent);color:var(--accent)}
 .btn-red{color:var(--red);border-color:var(--red)}
 .btn-red:hover{background:var(--red);color:#fff}
 .btn-green{color:var(--green);border-color:var(--green)}
-.btn-green:hover{background:var(--green);color:#fff}
 .stats{font-size:12px;color:var(--muted);margin-bottom:8px}
 #msgs{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px}
-#msgs::-webkit-scrollbar{width:8px}
-#msgs::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
+#msgs::-webkit-scrollbar{width:8px}#msgs::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
 .msg{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 12px}
-.msg .head{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px;color:var(--muted)}
+.msg .head{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:4px}
 .msg .nick{color:var(--accent);font-weight:600;margin-right:8px}
-.msg .gid{color:var(--muted);margin-right:8px}
 .msg .t{white-space:pre-wrap;word-break:break-word}
 .msg .imgs{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
 .msg .imgs img{max-width:120px;max-height:120px;border-radius:6px;border:1px solid var(--border)}
 .msg .meta{margin-top:6px;font-size:11px;color:var(--muted);display:flex;gap:10px;align-items:center}
 .msg.recalled{opacity:.5}
-.rec-tag{color:var(--red);font-weight:600}
 .empty{color:var(--muted);text-align:center;padding:40px 0}
 </style>
 </head>
 <body>
-<h1>云朵 · 群消息中控台 <small>本地回环 · Token 鉴权</small></h1>
-<div class="toolbar">
-  <input type="text" id="q" placeholder="搜索关键词..." oninput="debouncedLoad()">
-  <select id="gid" onchange="load()"><option value="">全部群</option></select>
-  <button onclick="load()">刷新</button>
-  <span style="flex:1"></span>
-  <button class="btn-green" onclick="autoScroll=!autoScroll;this.textContent=autoScroll?'自动滚动：开':'自动滚动：关'">自动滚动：开</button>
+<div id="auth">
+  <div class="auth-card">
+    <h1>☁️ 云朵中控台</h1>
+    <h2 id="authTitle">验证身份</h2>
+    <input type="password" id="pwd" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitAuth()">
+    <button id="authBtn" onclick="submitAuth()">登录</button>
+    <div class="auth-msg" id="authMsg"></div>
+  </div>
 </div>
-<div class="stats" id="stats"></div>
-<div id="msgs"><div class="empty">暂无消息</div></div>
+<div id="app">
+  <h1>云朵 · 群消息中控台 <small>密码登录 · 本地回环</small> <button class="btn-red" style="float:right" onclick="logout()">退出</button></h1>
+  <div class="toolbar">
+    <input type="text" id="q" placeholder="搜索关键词..." oninput="debouncedLoad()">
+    <select id="gid" onchange="load()"><option value="">全部群</option></select>
+    <button onclick="load()">刷新</button>
+    <span style="flex:1"></span>
+    <button class="btn-green" onclick="autoScroll=!autoScroll;this.textContent=autoScroll?'自动滚动：开':'自动滚动：关'">自动滚动：开</button>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div id="msgs"><div class="empty">暂无消息</div></div>
+</div>
 <script>
-let autoScroll=true, lastToken='', timer=null, editing=null;
-function getToken(){ return new URLSearchParams(location.search).get('token') || lastToken || ''; }
+let autoScroll=true, sid=localStorage.getItem('wp_sid')||'', timer=null;
 function debouncedLoad(){ clearTimeout(timer); timer=setTimeout(load,300); }
-async function fetchJSON(url,opt){
-  try{
-    const sep=url.includes('?')?'&':'?';
-    const r=await fetch(url+sep+'token='+encodeURIComponent(getToken()),opt);
-    return await r.json();
-  }catch(e){ return {ok:false,error:'网络错误'}; }
+function api(url,opt={}){
+  const sep=url.includes('?')?'&':'?';
+  opt.headers=Object.assign({'Content-Type':'application/json'},opt.headers||{});
+  return fetch(url+sep+'sid='+encodeURIComponent(sid),opt).then(r=>r.json()).catch(()=>({ok:false,error:'网络错误'}));
+}
+async function checkAuth(){
+  const r=await api('/api/auth/status');
+  const title=document.getElementById('authTitle'), btn=document.getElementById('authBtn');
+  if(r.registered){ title.textContent='登录'; btn.textContent='登录'; }
+  else{ title.textContent='首次使用，请设置密码'; btn.textContent='设置并进入'; }
+}
+async function submitAuth(){
+  const pwd=document.getElementById('pwd').value, msg=document.getElementById('authMsg');
+  if(!pwd){ msg.textContent='请输入密码'; msg.className='auth-msg err'; return; }
+  const status=await api('/api/auth/status');
+  const url=status.registered?'/api/auth/login':'/api/auth/register';
+  const r=await api(url,{method:'POST',body:JSON.stringify({password:pwd})});
+  if(r.ok && r.sid){ sid=r.sid; localStorage.setItem('wp_sid',sid); showApp(); }
+  else{ msg.textContent=r.error||'操作失败'; msg.className='auth-msg err'; }
+}
+function logout(){ sid=''; localStorage.removeItem('wp_sid'); location.reload(); }
+async function showApp(){
+  document.getElementById('auth').style.display='none';
+  const app=document.getElementById('app'); app.style.display='flex';
+  document.getElementById('stats').textContent='加载中...';
+  await load(); setInterval(load,3000);
 }
 async function load(){
-  const q=document.getElementById('q').value.trim();
-  const gid=document.getElementById('gid').value;
-  const r=await fetchJSON('/api/messages?limit=200&group='+encodeURIComponent(gid)+'&q='+encodeURIComponent(q));
-  if(!r.ok){ document.getElementById('msgs').innerHTML='<div class="empty">未授权或连接失败</div>'; return; }
-  const msgs=r.messages||[];
-  const box=document.getElementById('msgs');
-  const atBottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
-  if(msgs.length===0){ box.innerHTML='<div class="empty">暂无消息</div>'; }
+  const q=document.getElementById('q').value.trim(), gid=document.getElementById('gid').value;
+  const r=await api('/api/messages?limit=200&group='+encodeURIComponent(gid)+'&q='+encodeURIComponent(q));
+  if(!r.ok){ if(r.error==='未登录'){ location.reload(); return; } document.getElementById('msgs').innerHTML='<div class="empty">加载失败</div>'; return; }
+  const msgs=r.messages||[], box=document.getElementById('msgs'), atBottom=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+  if(!msgs.length) box.innerHTML='<div class="empty">暂无消息</div>';
   else box.innerHTML=msgs.map(renderMsg).join('');
-  document.getElementById('stats').textContent='显示 '+msgs.length+' 条 · 最近 '+r.total+' 条缓存';
-  if(autoScroll && atBottom){ box.scrollTop=box.scrollHeight; }
-  // 载入群列表
-  if(gid===''){ loadGroups(); }
+  document.getElementById('stats').textContent='显示 '+msgs.length+' 条';
+  if(autoScroll&&atBottom) box.scrollTop=box.scrollHeight;
+  if(gid==='') loadGroups();
 }
-function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function renderMsg(m){
   const imgs=(m.images||[]).map(u=>'<img src="'+esc(u)+'" loading="lazy">').join('');
   const recTag=m.recalled?'<span class="rec-tag">[已撤回]</span>':'';
-  return '<div class="msg'+(m.recalled?' recalled':'')+'">'+
-    '<div class="head"><span><span class="nick">'+esc(m.nickname)+'</span>('+esc(m.user_id)+')</span>'+
-    '<span class="gid">群 '+esc(m.group_id)+'</span><span>'+esc(m.time)+'</span></div>'+
-    '<div class="t">'+esc(m.text)+'</div>'+
-    (imgs?'<div class="imgs">'+imgs+'</div>':'')+
+  return '<div class="msg'+(m.recalled?' recalled':'')+'"><div class="head"><span><span class="nick">'+esc(m.nickname)+'</span>('+esc(m.user_id)+')</span><span>群 '+esc(m.group_id)+' · '+esc(m.time)+'</span></div>'+
+    '<div class="t">'+esc(m.text)+'</div>'+(imgs?'<div class="imgs">'+imgs+'</div>':'')+
     '<div class="meta">'+recTag+'<span>ID: '+esc(m.msg_id)+'</span>'+
-    '<button class="btn-red" onclick="recall(\''+esc(m.group_id)+'\',\''+esc(m.msg_id)+'\',this)">撤回</button>'+
-    '</div></div>';
+    '<button class="btn-red" onclick="recall(\''+esc(m.group_id)+'\',\''+esc(m.msg_id)+'\',this)">撤回</button></div></div>';
 }
 async function recall(gid,mid,btn){
-  if(!mid){ alert('该消息无 ID，无法撤回'); return; }
-  if(!confirm('确认撤回此消息？'))return;
+  if(!mid){alert('该消息无ID');return;}
+  if(!confirm('确认撤回？'))return;
   btn.disabled=true;btn.textContent='撤回中...';
-  const r=await fetchJSON('/api/recall',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group_id:gid,msg_id:mid})});
+  const r=await api('/api/recall',{method:'POST',body:JSON.stringify({group_id:gid,msg_id:mid})});
   btn.disabled=false;btn.textContent='撤回';
-  if(r.ok){ btn.parentElement.innerHTML='<span class="rec-tag">已撤回</span>'; }
-  else alert('撤回失败：'+(r.error||'未知'));
+  if(r.ok)btn.parentElement.innerHTML='<span class="rec-tag">已撤回</span>';
+  else alert('失败：'+(r.error||'未知'));
 }
 async function loadGroups(){
-  const r=await fetchJSON('/api/groups');
-  if(r.ok && r.groups){
-    const sel=document.getElementById('gid');
-    const cur=sel.value;
-    sel.innerHTML='<option value="">全部群</option>'+r.groups.map(g=>'<option value="'+esc(g)+'">'+esc(g)+'</option>').join('');
-    sel.value=cur;
-  }
+  const r=await api('/api/groups');
+  if(r.ok&&r.groups){const sel=document.getElementById('gid'),cur=sel.value;sel.innerHTML='<option value="">全部群</option>'+r.groups.map(g=>'<option value="'+esc(g)+'">'+esc(g)+'</option>').join('');sel.value=cur;}
 }
-function initToken(){
-  const p=new URLSearchParams(location.search);
-  const t=p.get('token');
-  if(t) lastToken=t;
-}
-initToken(); load();
-setInterval(load,3000); // 3 秒轮询
+(async function init(){
+  const r=await api('/api/auth/status');
+  if(r.ok&&r.registered&&sid){ const chk=await api('/api/groups'); if(chk.ok){ showApp(); return; } }
+  checkAuth();
+})();
 </script>
 </body>
 </html>
@@ -471,11 +551,7 @@ setInterval(load,3000); // 3 秒轮询
 
 
 if __name__ == "__main__":
-    # 独立运行调试模式：只起 HTTP，不连主程序（撤回/发送不可用）
-    _load_or_create_secret()
     print(f"[中控台] 独立调试模式（未连接主程序，撤回/发送需主程序注册回调）")
-    print(f"[中控台] 访问 http://{HOST}:{PORT}/?token=<Token>")
-    now = int(time.time() // WINDOW_SECONDS)
-    print(f"[中控台] 当前 Token: {_compute_token(now)}")
+    print(f"[中控台] 访问 http://{HOST}:{PORT}/")
     start()
     threading.Event().wait()
