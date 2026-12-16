@@ -19178,6 +19178,31 @@ async def official_bot_main(handler):
     # 同步「指令按环境隔离」标记（被踢通知等 OneBot 专属指令将被拒绝）
     handler._官方模式 = True
     print("[适配器] ✅ 已设置官方适配器模式")
+
+    # ===== 本地网页中控台：启动 + 注册回调（独立线程，崩溃不影响主程序）=====
+    try:
+        import web_panel
+        _wp_loop = asyncio.get_running_loop()
+        def _wp_group_openid(gid: str) -> str:
+            # 反查数字群号 -> group_openid（适配器映射表 + 缓存双通道）
+            try:
+                import official_bot_adapter as _oba
+                _g = str(gid)
+                _o = _oba.group_id_map.get(_g) or _oba.group_id_map.get(str(int(gid))) if _g else ""
+                if not _o:
+                    _o = (getattr(handler, "_official_group_openid_cache", {}) or {}).get(_g, "")
+                return _o or ""
+            except Exception:
+                return ""
+        web_panel.start(
+            _wp_loop,
+            recall_fn=lambda goid, mid: delete_official_group_message(goid, mid),
+            send_fn=lambda text, group_openid=None: send_message_official(text, group_openid=group_openid),
+            group_openid_resolver=_wp_group_openid,
+        )
+        print("[中控台] ✅ 本地网页监控服务已连接")
+    except Exception as _e_wp:
+        print(f"[中控台] ⚠️ 启动失败（不影响主程序）: {_e_wp}")
     """官方适配器主函数"""
     global BOT_QQ, ACCESS_TOKEN, TOKEN_EXPIRE_TIME
     
@@ -19559,6 +19584,8 @@ async def _official_ws_session(handler, openid_map, save_map, intents, label, ga
                                         if hasattr(handler, "anti_recall") and handler.anti_recall:
                                             handler.anti_recall.record_message(onebot)
                                         print(f"[适配器] 📝 已记录全量群聊消息（防撤回缓存）")
+                                        # 中控台推送（失败静默，不影响主流程）
+                                        web_panel.push_message(onebot)
                                     except Exception as e:
                                         print(f"[适配器] ⚠️ 记录全量消息失败: {e}")
                                     # ③ 违禁词检测（全量普通消息不阻塞主循环，改为后台异步任务执行）
