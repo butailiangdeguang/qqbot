@@ -2788,12 +2788,11 @@ async def restrict_group_member(group_openid: str, member_openid: str, duration:
         async with aiohttp.ClientSession() as session:
             async with session.post(url, json=payload, headers=headers, timeout=10) as resp:
                 resp_body = await resp.text()
-                print(f"[官方适配] ❌ 群成员禁言 HTTP {resp.status}: {resp_body}")
                 if resp.status in (200, 204):
-                    print(f"[官方适配] ✅ 群成员禁言成功")
+                    print(f"[官方适配] ✅ 群成员禁言成功 (HTTP {resp.status})")
                     return True, None
                 else:
-                    print(f"[官方适配] ❌ 群成员禁言失败(完整): HTTP {resp.status} - {resp_body}")
+                    print(f"[官方适配] ❌ 群成员禁言失败: HTTP {resp.status} - {resp_body[:500]}")
                     return False, f"HTTP {resp.status} {resp_body[:500]}"
     except Exception as e:
         import traceback

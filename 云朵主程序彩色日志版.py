@@ -25,6 +25,70 @@ def _含完整URL(_text: str) -> bool:
         return False
 
 
+# ========== 网络时间校准（防本地系统时间漂移/跳变导致禁言/签到等接口报错）==========
+# 全局偏移量：网络UTC时间戳 - 本地时间戳。None 表示尚未成功获取（降级本地时间）。
+网络时间偏移量 = None   # float | None
+网络时间偏移获取次数 = 0
+
+async def 刷新网络时间偏移():
+    """异步获取网络标准时间，计算并缓存偏移量。
+    用 aiohttp HEAD 请求国内稳定源，读响应头 Date（GMT）解析为 UTC 时间戳。
+    短超时 3 秒，失败只打 warning，绝不影响主程序。绝不抛出。"""
+    global 网络时间偏移量, 网络时间偏移获取次数
+    try:
+        import aiohttp as _ah_t
+        from datetime import timedelta as _td_t
+        时间源 = ["https://www.baidu.com", "https://www.aliyun.com"]
+        _ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        for _url in 时间源:
+            try:
+                async with _ah_t.ClientSession() as _s:
+                    async with _s.head(_url, headers=_ua,
+                                       timeout=_ah_t.ClientTimeout(total=3.0, connect=3.0)) as _r:
+                        _date = _r.headers.get("Date", "")
+                if _date:
+                    _net_dt = datetime.strptime(_date, "%a, %d %b %Y %H:%M:%S GMT")
+                    import time as _time_t
+                    _net_ts = _net_dt.replace(tzinfo=None).timestamp()
+                    _local_ts = _time_t.time()
+                    网络时间偏移量 = _net_ts - _local_ts
+                    网络时间偏移获取次数 += 1
+                    print(f"[时间校准] 网络时间偏移量已更新: {网络时间偏移量:+.3f} 秒（源: {_url}）")
+                    return
+                else:
+                    print(f"[时间校准] ⚠️ {_url} 未返回 Date 头，尝试下一个源")
+            except Exception as _e_src:
+                print(f"[时间校准] ⚠️ {_url} 获取失败: {_异常详情(_e_src)}，尝试下一个源")
+        print("[时间校准] ⚠️ 网络时间获取失败，继续使用本地时间/旧偏移量")
+    except Exception as _e_t:
+        print(f"[时间校准] ⚠️ 网络时间获取失败（异常），继续使用本地时间/旧偏移量: {_异常详情(_e_t)}")
+
+
+def 获取可信当前时间():
+    """统一可信时间入口：优先网络校准时间，偏移量缺失/失败时降级本地时间。
+    绝不在这里发网络请求（不阻塞）。业务逻辑（禁言/签到/抽签等）统一走它。"""
+    try:
+        if 网络时间偏移量 is not None:
+            from datetime import timedelta as _td_ok
+            return datetime.now() + _td_ok(seconds=网络时间偏移量)
+        return datetime.now()
+    except Exception:
+        return datetime.now()
+
+
+async def 时间校准循环():
+    """后台循环：首次立即刷新一次，之后每 3600 秒刷新一次。失败静默降级。"""
+    while True:
+        try:
+            await 刷新网络时间偏移()
+        except Exception as _e_tc:
+            print(f"[时间校准] ⚠️ 后台刷新异常: {_异常详情(_e_tc)}")
+        try:
+            await asyncio.sleep(3600)
+        except Exception:
+            return
+
+
 # ========== B站 API（点歌/解析共用）==========
 try:
     from bilibili_api import video
@@ -11646,7 +11710,7 @@ class MessageHandler:
             # 遍历参数（只从文本里提取时长；官方模式的目标从 @ 里拿，不找纯数字QQ）
             for part in parts[1:]:  # 跳过命令本身
                 # 检查是否是时长（包含数字+单位，或纯数字）
-                if re.match(r'^(\d+)(s|秒|m|分|分钟|h|时|小时|d|天|w|周|月|M|年)?$', part, re.I):
+                if re.match(r'^(\d+)(s|秒|m|min|分钟|分|h|时|小时|d|天|w|周|月|M|年)?$', part, re.I):
                     duration_text = part
                 elif not is_official and re.match(r'^\d{5,11}$', part):
                     # 仅 OneBot 模式：从文本提取纯数字 QQ 号
@@ -14656,6 +14720,7 @@ class MessageHandler:
             (r'^(\d+)\s*s$', 1),        # 5s
             (r'^(\d+)\s*秒$', 1),       # 5秒
             (r'^(\d+)\s*m$', 60),       # 5m
+            (r'^(\d+)\s*min$', 60),     # 5min
             (r'^(\d+)\s*分$', 60),      # 5分
             (r'^(\d+)\s*分钟$', 60),    # 5分钟
             (r'^(\d+)\s*h$', 3600),     # 2h
@@ -14701,6 +14766,7 @@ class MessageHandler:
             (r'^(\d+)\s*s$', 1),
             (r'^(\d+)\s*秒$', 1),
             (r'^(\d+)\s*m$', 60),
+            (r'^(\d+)\s*min$', 60),
             (r'^(\d+)\s*分$', 60),
             (r'^(\d+)\s*分钟$', 60),
             (r'^(\d+)\s*h$', 3600),
@@ -14772,6 +14838,7 @@ class MessageHandler:
             (r'^(\d+)\s*s$', 1),          # 30s
             (r'^(\d+)\s*秒$', 1),         # 30秒
             (r'^(\d+)\s*m$', 60),         # 5m
+            (r'^(\d+)\s*min$', 60),       # 5min
             (r'^(\d+)\s*分$', 60),        # 5分
             (r'^(\d+)\s*分钟$', 60),      # 5分钟
             (r'^(\d+)\s*h$', 3600),       # 2h
@@ -19206,6 +19273,15 @@ async def official_bot_main(handler):
     # 同步「指令按环境隔离」标记（被踢通知等 OneBot 专属指令将被拒绝）
     handler._官方模式 = True
     print("[适配器] ✅ 已设置官方适配器模式")
+
+    # ===== 网络时间校准：后台协程，首次立即刷新 + 每小时一次（防本地时间漂移）=====
+    try:
+        _时间校准任务 = asyncio.create_task(时间校准循环())
+        # 保存任务引用，防止被垃圾回收
+        handler._时间校准任务 = _时间校准任务
+        print("[时间校准] 🚀 后台时间校准任务已启动（首次立即刷新 + 每3600秒）")
+    except Exception as _e_tm:
+        print(f"[时间校准] ⚠️ 启动后台校准任务失败: {_异常详情(_e_tm)}")
 
     # ===== 本地网页中控台：启动 + 注册回调（独立线程，崩溃不影响主程序）=====
     try:
