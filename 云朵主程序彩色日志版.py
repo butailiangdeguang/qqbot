@@ -49,10 +49,12 @@ async def 刷新网络时间偏移():
                                        timeout=_ah_t.ClientTimeout(total=3.0, connect=3.0)) as _r:
                         _date = _r.headers.get("Date", "")
                 if _date:
+                    # Date 头是 GMT(UTC)，必须显式标记 timezone.utc，否则 naive timestamp() 会按东八区解释 → 差 8 小时
+                    from datetime import timezone as _tz_utc
                     _net_dt = datetime.strptime(_date, "%a, %d %b %Y %H:%M:%S GMT")
+                    _net_ts = _net_dt.replace(tzinfo=_tz_utc.utc).timestamp()
                     import time as _time_t
-                    _net_ts = _net_dt.replace(tzinfo=None).timestamp()
-                    _local_ts = _time_t.time()
+                    _local_ts = datetime.now(_tz_utc.utc).timestamp()
                     网络时间偏移量 = _net_ts - _local_ts
                     网络时间偏移获取次数 += 1
                     print(f"[时间校准] 网络时间偏移量已更新: {网络时间偏移量:+.3f} 秒（源: {_url}）")
