@@ -17585,6 +17585,10 @@ async def delete_official_group_message(group_openid: str, message_id: str) -> t
 }
 
 
+_默认欢迎图 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "data", "assets", "ENDFIELD_SHARE_1792681693.png")
+
+
 async def 发送图文入群欢迎(群openid: str, 新人openid: str,
                        图片路径: str = None,
                        自定义文案: str = None,
@@ -17631,17 +17635,49 @@ async def 发送图文入群欢迎(群openid: str, 新人openid: str,
     if 附加提示:
         _文本 += f"\n\n{附加提示}"
 
-    # ---------- 单次发送 ----------
+    # ---------- 单次发送：有图则图文(msg_type=7)，无图降级纯文本(msg_type=0) ----------
     try:
         _token = ensure_token()
         if not _token:
             print("[入群欢迎] ❌ 无有效 Token")
             return False
+        # 确定图片路径：调用方传入 > 默认《终末地》欢迎图
+        _img = None
+        if 图片路径 and os.path.exists(图片路径):
+            _img = 图片路径
+        elif os.path.exists(_默认欢迎图):
+            _img = _默认欢迎图
+
         _url = f"https://api.bot.qq.com/v2/groups/{群openid}/messages"
         _headers = {"Authorization": f"QQBot {_token}", "Content-Type": "application/json"}
+        _payload = None
+        if _img:
+            # ===== 图文：先上传图片拿 file_info，再 msg_type=7 图文发送 =====
+            try:
+                import official_bot_adapter as _oba_w
+                with open(_img, "rb") as _if:
+                    _img_data = _if.read()
+                _img_name = os.path.basename(_img)
+                _file_info = await _oba_w.upload_image_official_group(
+                    群openid, _img_data, _img_name)
+                if _file_info:
+                    _payload = {
+                        "msg_type": 7,
+                        "media": {"file_info": _file_info},
+                        "content": _文本,
+                    }
+                    print(f"[入群欢迎] 🖼️ 图文欢迎: 已上传图片 {_img_name} ({len(_img_data)} bytes)")
+                else:
+                    print("[入群欢迎] ⚠️ 图片上传失败，降级纯文本")
+            except Exception as _e_img:
+                print(f"[入群欢迎] ⚠️ 图文上传异常，降级纯文本: {_异常详情(_e_img)}")
+        if _payload is None:
+            # ===== 纯文本 =====
+            _payload = {"msg_type": 0, "content": _文本}
+
         async with _aiohttp.ClientSession() as _sess:
             async with _sess.post(
-                _url, json={"msg_type": 0, "content": _文本}, headers=_headers,
+                _url, json=_payload, headers=_headers,
                 timeout=_aiohttp.ClientTimeout(total=30, connect=15, sock_read=30)
             ) as _resp:
                 _body = await _resp.text()
