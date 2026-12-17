@@ -5490,8 +5490,8 @@ async def 发送视频(群openid: str, 触发事件id: str, mp4路径: str, 标�
     B站视频解析**不需要封面预览图**，只有点歌模块保留封面。
 
     msg_seq 规则（同一 msg_id 下必须严格递增，否则 40054005 消息被去重）：
-      ① 文本提示 → msg_seq=1
-      ② 视频     → msg_seq=2
+      ① 文本提示 → 走分配msg_seq 动态取号
+      ② 视频     → 继续分配msg_seq 取下一个号
 
     临时视频文件在 finally 里清理。
 
@@ -5555,10 +5555,11 @@ async def 发送视频(群openid: str, 触发事件id: str, mp4路径: str, 标�
         # ============================================================
         if _mid:
             try:
+                _seq_bili1, _ = await _oba.分配msg_seq(_mid)
                 _ok1, _err1 = await _oba.发送群消息_显式seq(
-                    _gid, _mid, 1, msg_type=0,
+                    _gid, _mid, _seq_bili1, msg_type=0,
                     content="✅ 视频下载好了，请查收~" + (f"《{_title}》" if _title else ""))
-                print(f"[B站发送] {'✅' if _ok1 else '⚠️'} ① 文本提示 seq=1: {_err1 or 'OK'}")
+                print(f"[B站发送] {'✅' if _ok1 else '⚠️'} ① 文本提示 seq={_seq_bili1}: {_err1 or 'OK'}")
             except Exception as _e1:
                 print(f"[B站发送] ⚠️ ① 文本提示异常: {_异常详情(_e1)}")
         else:
@@ -5570,14 +5571,17 @@ async def 发送视频(群openid: str, 触发事件id: str, mp4路径: str, 标�
         with open(_path, "rb") as _f:
             _data = _f.read()
         _fname = _os.path.basename(_path)
+        _seq_bili2 = None
+        if _mid:
+            _seq_bili2, _ = await _oba.分配msg_seq(_mid)
         print(f"[B站发送] 📤 ② 上传视频: {_fname} ({_size_mb:.2f} MB) "
-              f"msg_id={_mid[:24] if _mid else '-'} msg_seq=2")
+              f"msg_id={_mid[:24] if _mid else '-'} msg_seq={_seq_bili2}")
         _ok, _err = await _oba.send_video_official_group(
-            _gid, _data, _fname, msg_id=(_mid or None), msg_seq=2)
+            _gid, _data, _fname, msg_id=(_mid or None), msg_seq=_seq_bili2)
         if _ok:
-            print(f"[B站发送] ✅ ② 视频发送成功 seq=2")
+            print(f"[B站发送] ✅ ② 视频发送成功 seq={_seq_bili2}")
             return True
-        print(f"[B站发送] ❌ ② 视频发送失败 seq=2: {_err}")
+        print(f"[B站发送] ❌ ② 视频发送失败 seq={_seq_bili2}: {_err}")
         return False
     except Exception as _e:
         print(f"[B站发送] ❌ 视频发送异常: {_异常详情(_e)}")
@@ -17977,23 +17981,30 @@ async def 发送点歌结果(群openid: str, 触发事件id: str, 歌曲信息: 
 
     print(f"[点歌] 🎬 开始发送: 群={_gid[:12]}... msg_id={_mid[:24] if _mid else '-'} 歌曲={_title}")
 
-    _seq = 0
     _语音成功 = False
     _文件成功 = False
     _封面已发 = False
     _mp3_path = ""
+    # ===== 从分配器取当前 msg_id 的下一个可用 seq 作为起点（避免被之前提示占用撞号 40054005）=====
+    _seq = 0
+    if _mid:
+        try:
+            _seq, _ = await _oba.分配msg_seq(_mid)
+            print(f"[点歌] 🔢 分配起始 seq={_seq}（msg_id={_mid[:24] if _mid else '-'}）")
+        except Exception as _e_seq:
+            print(f"[点歌] ⚠️ 分配 seq 失败，从 1 开始: {_异常详情(_e_seq)}")
+            _seq = 1
 
     try:
         # ============================================================
-        # ① 文本提示：msg_seq=1
+        # ① 文本提示：用已分配 seq
         # ============================================================
-        try:
-            _seq = 1
+        if _seq > 0 and _mid:
             _ok1, _err1 = await _oba.发送群消息_显式seq(
                 _gid, _mid, _seq, msg_type=0, content="☁️ 正在发送歌曲...")
             print(f"[点歌] {'✅' if _ok1 else '⚠️'} ① 文本提示 seq={_seq}: {_err1 or 'OK'}")
-        except Exception as _e1:
-            print(f"[点歌] ⚠️ ① 文本提示异常: {_异常详情(_e1)}")
+        else:
+            print("[点歌] ⚠️ 无 msg_id，跳过文本提示（禁止主动消息）")
 
         # ============================================================
         # ② 封面图：msg_seq=2
