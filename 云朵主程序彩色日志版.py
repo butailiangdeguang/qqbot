@@ -18888,7 +18888,6 @@ def convert_official_to_onebot(data, openid_map=None, save_map_callback=None):
                 return None
             # ===== 打印原始数据 =====
             #print(f"[官方适配] 📦 原始群聊数据: {json.dumps(d, ensure_ascii=False)[:500]}")
-            print(json.dumps(d, ensure_ascii=False, indent=2))
             # ===== 修复：从 author.id 提取用户 OpenID =====
             author = d.get("author", {})
             user_openid = author.get("user_openid", "") or author.get("id", "") or author.get("member_openid", "")
@@ -19529,9 +19528,9 @@ async def _official_ws_session(handler, openid_map, save_map, intents, label, ga
                         if op == 0:
                             _raw_evt_type = data.get("t", "")
                             if _raw_evt_type in ("AT_MESSAGE_CREATE", "MESSAGE_CREATE"):
-                                print(f"🚨 [频道原始包] {json.dumps(data, ensure_ascii=False)[:600]}")
+                                print(f"🚨 [频道原始包] {json.dumps(data, ensure_ascii=False)[:300]}")
                             else:
-                                print(f"🚨 [{label}][WS原始数据] {json.dumps(data, ensure_ascii=False)[:500]}")
+                                print(f"🚨 [{label}][WS原始数据] {json.dumps(data, ensure_ascii=False)[:200]}")
                             # ============================================================
                             # 【源头截胡】在原始 JSON 里直接把 author.member_role / member_openid 抠出来，
                             # 存进全局映射表，供下游（convert 后的 handle_message）按 msg_id 反查。
