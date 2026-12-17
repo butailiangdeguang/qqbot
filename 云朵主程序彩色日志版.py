@@ -29,6 +29,8 @@ def _含完整URL(_text: str) -> bool:
 # 全局偏移量：网络UTC时间戳 - 本地时间戳。None 表示尚未成功获取（降级本地时间）。
 网络时间偏移量 = None   # float | None
 网络时间偏移获取次数 = 0
+网络时间上次刷新时间 = 0.0   # 距上次成功刷新的时间戳，用于防抖
+网络时间刷新锁 = None   # 防并发刷新（惰性初始化）
 
 async def 刷新网络时间偏移():
     """异步获取网络标准时间，计算并缓存偏移量。
@@ -64,9 +66,31 @@ async def 刷新网络时间偏移():
         print(f"[时间校准] ⚠️ 网络时间获取失败（异常），继续使用本地时间/旧偏移量: {_异常详情(_e_t)}")
 
 
-def 获取可信当前时间():
-    """统一可信时间入口：优先网络校准时间，偏移量缺失/失败时降级本地时间。
-    绝不在这里发网络请求（不阻塞）。业务逻辑（禁言/签到/抽签等）统一走它。"""
+async def 获取可信当前时间():
+    """统一可信时间入口（异步）：每次调用前先尝试刷新网络时间偏移量，再取校准时间。
+    · 先异步刷新偏移（带防抖锁 + 短超时，失败静默降级）；
+    · 再返回 本地时间 + 偏移量；偏移缺失/失败时直接返回本地时间。
+    本函数绝不抛出。注意：这是 async 函数，调用处须 await。"""
+    global 网络时间上次刷新时间, 网络时间刷新锁
+    try:
+        import time as _time_gt
+        # 防抖：距上次成功刷新 <30 秒直接复用缓存，避免高频业务频繁请求网络
+        _now_ts = _time_gt.time()
+        if 网络时间偏移量 is None or (_now_ts - 网络时间上次刷新时间) >= 30:
+            if 网络时间刷新锁 is None:
+                网络时间刷新锁 = asyncio.Lock()
+            async with 网络时间刷新锁:
+                await 刷新网络时间偏移()
+                if 网络时间偏移量 is not None:
+                    网络时间上次刷新时间 = _time_gt.time()
+    except Exception:
+        pass
+    return 获取本地兜底时间()
+
+
+def 获取本地兜底时间():
+    """同步快速路径：用已缓存的偏移量取可信时间；偏移缺失时降级本地时间。
+    绝不发网络请求，不阻塞。供不能 await 的同步场景使用。"""
     try:
         if 网络时间偏移量 is not None:
             from datetime import timedelta as _td_ok
@@ -399,7 +423,7 @@ async def _查下一个法定节假日(今天: datetime = None) -> str:
     import aiohttp as _ah_n
 
     try:
-        _dt = 今天 or datetime.now()
+        _dt = 今天 or await 获取可信当前时间()
         _year = _dt.year
         _today = _dt.date()
         _ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -509,7 +533,7 @@ async def 查询节假日信息(日期: datetime = None) -> dict:
     """
     import aiohttp as _ah_h
 
-    _dt = 日期 or datetime.now()
+    _dt = 日期 or await 获取可信当前时间()
     _key = _dt.strftime("%Y-%m-%d")
     _num = _dt.strftime("%Y%m%d")
     _dash = _dt.strftime("%Y-%m-%d")
@@ -635,7 +659,7 @@ async def 查询节假日信息(日期: datetime = None) -> dict:
 def 拼装签到文本(签到结果msg: str, bonus: int = 0, 日期: datetime = None, 日历: dict = None) -> str:
     """拼接签到文本（Markdown）。绝不抛异常。"""
     try:
-        _dt = 日期 or datetime.now()
+        _dt = 日期 or 获取本地兜底时间()
         _cal = 日历 or {}
 
         _行 = []
@@ -2347,14 +2371,14 @@ class SignMessageSender:
     
     def should_send_today(self):
         """检查今天是否需要发送"""
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = 获取本地兜底时间().strftime("%Y-%m-%d")
         
         # 如果今天已经发送过，不再发送
         if self.last_sent_date == today:
             return False
         
         # 检查当前时间是否是00:00-00:01
-        now = datetime.now()
+        now = 获取本地兜底时间()
         return now.hour == 0 and now.minute == 0
     
     async def send_daily_sign(self, websocket):
@@ -2363,7 +2387,7 @@ class SignMessageSender:
             if not self.should_send_today():
                 return False
             
-            today = datetime.now().strftime("%Y-%m-%d")
+            today = await 获取可信当前时间().strftime("%Y-%m-%d")
             print(f"[打卡消息] ?? 开始发送每日打卡 - {today}")
             
             # 随机选择一条消息
@@ -2521,7 +2545,7 @@ class GroupSignManager:
         if not self.config["enabled"] or not self.config["schedule_enabled"]:
             return
         
-        current_time = datetime.now()
+        current_time = 获取本地兜底时间()
         today = current_time.strftime("%Y-%m-%d")
         
         print(f"[自动打卡] 执行定时打卡任务 - 时间: {current_time.strftime('%Y-%m-%d %H:%M:%S')}")
@@ -2578,10 +2602,10 @@ class GroupSignManager:
             print(f"[自动打卡] 群ID格式错误: {group_id}")
             return None
         
-        current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        current_time = 获取本地兜底时间().strftime("%Y-%m-%d %H:%M:%S")
         self.config["last_sign_time"][group_id] = current_time
         
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = 获取本地兜底时间().strftime("%Y-%m-%d")
         if group_id not in self.config["sign_statistics"]:
             self.config["sign_statistics"][group_id] = {}
         
@@ -2614,7 +2638,7 @@ class GroupSignManager:
                     logs = json.load(f)
             
             log_entry = {
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": 获取本地兜底时间().strftime("%Y-%m-%d %H:%M:%S"),
                 "group_id": group_id,
                 "user_id": user_id,
                 "type": sign_type,
@@ -9476,7 +9500,7 @@ class MessageHandler:
             import os
             from datetime import datetime
             
-            today = datetime.now().strftime("%Y-%m-%d")
+            today = await 获取可信当前时间().strftime("%Y-%m-%d")
             group_str = str(group_id)
             user_str = str(caller_id)
             
@@ -10225,7 +10249,7 @@ class MessageHandler:
             except Exception as _e_cal:
                 print(f"[签到] ⚠️ 日历查询异常（按降级处理）: {_异常详情(_e_cal)}")
                 _日历 = {}
-            _文本 = 拼装签到文本(msg, int(bonus or 0), datetime.now(), _日历)
+            _文本 = 拼装签到文本(msg, int(bonus or 0), await 获取可信当前时间(), _日历)
             return self._create_reply(message_type, user_id, group_id, _文本)
 
         # 在 _process_commands 中添加
@@ -16244,7 +16268,7 @@ def start_real_scheduler(handler, websocket):
             # 模拟执行打卡
             print(f"[定时打卡] 检查时间: {datetime.now().strftime('%H:%M:%S')}")
             
-            if datetime.now().hour == 0 and datetime.now().minute == 0:
+            if 获取本地兜底时间().hour == 0 and datetime.now().minute == 0:
                 print(f"[定时打卡] 触发00:00打卡")
                 # 这里需要实际发送消息
                 
@@ -16386,7 +16410,7 @@ def start_auto_sign_scheduler(handler, websocket, loop, pending_requests):
     def check_and_sign():
         """每分钟检查一次，到达00:00时触发打卡"""
         try:
-            now = datetime.now()
+            now = 获取本地兜底时间()
             if now.hour == 0 and now.minute == 0:
                 print(f"[自动打卡] 触发00:00批量打卡")
                 # 提交异步任务到事件循环
@@ -16424,7 +16448,7 @@ async def execute_daily_sign(handler):
         for group_id in sign_groups:
             try:
                 # 检查今天是否已打卡
-                today = datetime.now().strftime("%Y-%m-%d")
+                today = await 获取可信当前时间().strftime("%Y-%m-%d")
                 last_time = handler.sign_manager.config["last_sign_time"].get(group_id)
                 
                 if last_time and last_time.startswith(today):
@@ -16449,7 +16473,7 @@ async def execute_daily_sign(handler):
                 }))
                 
                 # 更新打卡时间
-                handler.sign_manager.config["last_sign_time"][group_id] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                handler.sign_manager.config["last_sign_time"][group_id] = await 获取可信当前时间().strftime("%Y-%m-%d %H:%M:%S")
                 handler.sign_manager.save_config()
                 
                 print(f"[自动打卡] 已发送打卡到群{group_id}")
@@ -16500,7 +16524,7 @@ async def message_processing_loop(websocket, handler, bot_self_id):
             if current_time - last_check_time > 60:  # 每分钟检查一次
                 last_check_time = current_time
                 
-                now = datetime.now()
+                now = await 获取可信当前时间()
                 # 00:00 自动打卡
                 if now.hour == 0 and now.minute == 0:
                     print(f"[定时] 00:00 触发自动打卡")
@@ -19987,7 +20011,7 @@ async def run_bot(port=8765):
                             current_time = time.time()
                             if current_time - last_check_time > 60:
                                 last_check_time = current_time
-                                now = datetime.now()
+                                now = 获取本地兜底时间()
                                 current_date = now.strftime("%Y-%m-%d")
                                 
                                 if last_sign_date != current_date and now.hour == 0 and now.minute == 0:
