@@ -3,19 +3,24 @@
 mute_monitor.py — 禁言状态持久化监控与断点续传（独立模块，零侵入主程序核心）
 
 功能：
-  · 把每次成功禁言写入 data/active_mutes.json，重启不丢状态
-  · 30 秒巡检：查群真实禁言列表，发现被提前解禁/缩短就按本地 mute_until 重新禁言
-  · 60 秒持久化：重算剩余秒数，带锁异步写盘
-  · 全异步、防频控（每群间隔>=1秒，单次巡检总量受控）、可信网络时间比对
+  · 每次成功禁言写入 data/active_mutes.json（完整 member_openid 作 key，绝不截断）
+  · 新禁言 60 秒保护期：保护期内巡检跳过，不误判
+  · 二次确认补刀：连续两次（间隔>=30s）接口查无该完整 OpenID 才判定被提前解禁
+  · 自然到期防呆（mute_until - now <= 5s 视为到期，不补刀）
+  · 主动解禁同步清除记录
+  · 40103004（管理员/群主/机器人）→ 删记录不重试
+  · 30 秒巡检（每群间隔>=1s，单次巡检总量受控）+ 60 秒持久化
 
-接入（主程序只需 2 处）：
+接入：
   1) official_bot_main() 启动：   mute_monitor.start(loop, restrict_fn, get_time_fn)
   2) 禁言成功后：               mute_monitor.record_mute(group_openid, member_openid, mute_until, reason, username)
+  3) 解禁成功后：               mute_monitor.clear_mute(group_openid, member_openid)
 """
 import os
 import json
 import asyncio
 import threading
+import re
 from datetime import datetime, timedelta, timezone
 
 # ==================== 常量 ====================
@@ -25,22 +30,24 @@ SCAN_INTERVAL = 30        # 30 秒巡检
 PERSIST_INTERVAL = 60     # 60 秒持久化
 HTTP_TIMEOUT = 5          # 请求超时 5 秒
 PER_GROUP_GAP = 1.0       # 每群间隔 >= 1 秒
-MAX_SCAN_PER_ROUND = 28   # 单次巡检最多 28 群（30 QPM 留余量）
+MAX_SCAN_PER_ROUND = 28   # 单次巡检最多 28 群
+GRACE_SECONDS = 60        # 新禁言保护期（60 秒）
+CONFIRM_GAP = 30          # 二次确认间隔（>=30 秒）
+MAX_MUTE_SECONDS = 30 * 24 * 3600   # 30 天上限
 
 # ==================== 全局状态 ====================
-_LOCK = threading.RLock()          # 内存记录锁
-_DATA = {}                          # {group_openid: {member_openid: {mute_until, reason, username, remaining_seconds}}}
-_FILE_LOCK = asyncio.Lock()        # 写文件锁
+_LOCK = threading.RLock()
+_DATA = {}                       # {group_openid: {member_openid(完整): {mute_until, grace_until, reason, username, remaining_seconds, suspect_since}}}
+_FILE_LOCK = asyncio.Lock()
 _LOOP = None
-_RESTRICT_FN = None                 # restrict_fn(group_openid, member_openid, duration) -> (ok, err)
-_GET_TIME_FN = None                 # 返回可信 datetime（async）
-_scan_lock = asyncio.Lock()         # 防并发扫描
-_last_scan_ts = {}                  # 群 -> 上次扫描时间戳（频率控制）
+_RESTRICT_FN = None
+_GET_TIME_FN = None
+_scan_lock = asyncio.Lock()
+_last_scan_ts = {}
 
 
 # ==================== 时间工具 ====================
 def _now_dt():
-    """取可信当前时间；回调缺失时降级本地时间。统一返回 aware。"""
     try:
         if _GET_TIME_FN is not None:
             _d = _GET_TIME_FN()
@@ -54,7 +61,6 @@ def _now_dt():
 
 
 def _dt_to_rfc3339(dt):
-    """datetime -> RFC3339 带 +08:00。"""
     if dt is None:
         return ""
     try:
@@ -66,11 +72,10 @@ def _dt_to_rfc3339(dt):
 
 
 def _parse_rfc3339(s):
-    """解析 RFC3339（带时区）→ datetime(aware)。失败返回 None。"""
     if not s:
         return None
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.astimezone()
         return dt
@@ -78,9 +83,50 @@ def _parse_rfc3339(s):
         return None
 
 
+# ==================== 时长解析（支持组合）====================
+def 解析时长文本(text: str):
+    """解析时长文本为秒数。支持天/日/d、小时/h、分钟/min/m、秒/s 任意组合。
+    如：28天20h、3min、1d、30s、2小时30分。超过 30 天截断。
+    返回 (秒数, 错误信息)。解析失败返回 (None, 错误信息)。
+    """
+    try:
+        if text is None:
+            return None, "❌ 时长格式错误，请使用如 3min / 2h / 1d"
+        s = str(text).strip().lower()
+        if not s:
+            return None, "❌ 时长格式错误，请使用如 3min / 2h / 1d"
+        # 纯数字 = 秒
+        if s.isdigit():
+            sec = int(s)
+            return min(sec, MAX_MUTE_SECONDS), None
+        # 组合单位：天/小时/分钟/秒（中英文混合）
+        pattern = re.compile(r'(\d+)\s*(天|日|d|小时|时|h|分钟|分|min|m|秒|s)')
+        matches = pattern.findall(s)
+        if not matches:
+            return None, "❌ 时长格式错误，请使用如 3min / 2h / 1d"
+        total = 0
+        for num, unit in matches:
+            n = int(num)
+            if unit in ("天", "日", "d"):
+                total += n * 86400
+            elif unit in ("小时", "时", "h"):
+                total += n * 3600
+            elif unit in ("分钟", "分", "min", "m"):
+                total += n * 60
+            elif unit in ("秒", "s"):
+                total += n
+        if total <= 0:
+            return None, "❌ 时长格式错误，请使用如 3min / 2h / 1d"
+        # 30 天上限截断
+        if total > MAX_MUTE_SECONDS:
+            total = MAX_MUTE_SECONDS
+        return total, None
+    except Exception:
+        return None, "❌ 时长格式错误，请使用如 3min / 2h / 1d"
+
+
 # ==================== 持久化 ====================
 def _load():
-    """启动时读 active_mutes.json，加载未到期记录。"""
     global _DATA
     try:
         if not os.path.exists(MUTE_FILE):
@@ -100,15 +146,21 @@ def _load():
             for mid, rec in members.items():
                 if not isinstance(rec, dict):
                     continue
+                # 兼容旧记录：member_openid 完整保留（若被截断则补回无效，这里存完整）
+                full_mid = str(mid or "").strip()
+                if not full_mid:
+                    continue
                 until = _parse_rfc3339(rec.get("mute_until"))
                 if not until:
                     continue
-                if until > now:      # 未到期 → 保留监控
-                    g[mid] = {
+                if until > now:      # 未到期 → 保留
+                    g[full_mid] = {
                         "mute_until": _dt_to_rfc3339(until),
+                        "grace_until": _dt_to_rfc3339(_parse_rfc3339(rec.get("grace_until")) or now),
                         "remaining_seconds": max(0, int((until - now).total_seconds())),
                         "reason": rec.get("reason", ""),
-                        "username": rec.get("username", ""),
+                        "username": str(rec.get("username", "") or "")[:32],
+                        "suspect_since": rec.get("suspect_since", ""),
                     }
             if g:
                 _DATA[gid] = g
@@ -119,7 +171,6 @@ def _load():
 
 
 async def _persist():
-    """把内存记录写盘（带锁，防并发写坏文件）。"""
     try:
         async with _FILE_LOCK:
             os.makedirs(DATA_DIR, exist_ok=True)
@@ -133,11 +184,13 @@ async def _persist():
                         if not until:
                             continue
                         if until > now:
-                            g[mid] = {
+                            g[str(mid)] = {
                                 "mute_until": _dt_to_rfc3339(until),
+                                "grace_until": rec.get("grace_until", ""),
                                 "remaining_seconds": max(0, int((until - now).total_seconds())),
                                 "reason": rec.get("reason", ""),
-                                "username": rec.get("username", ""),
+                                "username": str(rec.get("username", "") or "")[:32],
+                                "suspect_since": rec.get("suspect_since", ""),
                             }
                     if g:
                         snapshot[gid] = g
@@ -152,9 +205,12 @@ async def _persist():
 # ==================== 对外接口 ====================
 def record_mute(group_openid: str, member_openid: str, mute_until,
                 reason: str = "", username: str = ""):
-    """禁言成功后记录。mute_until: datetime 或 RFC3339 字符串。全异步安全。"""
+    """禁言成功后记录完整 OpenID + 设置 60 秒保护期。"""
     try:
         if not group_openid or not member_openid:
+            return
+        full_mid = str(member_openid).strip()
+        if not full_mid:
             return
         if isinstance(mute_until, str):
             dt = _parse_rfc3339(mute_until)
@@ -162,34 +218,34 @@ def record_mute(group_openid: str, member_openid: str, mute_until,
             dt = mute_until
         if not dt:
             return
-        # 统一为 aware 再比较（避免 naive/aware 混合报错）
         if dt.tzinfo is None:
             dt = dt.astimezone()
         now = _now_dt()
-        if now.tzinfo is None:
-            now = now.astimezone()
         if dt <= now:
-            return  # 已过期不记
+            return
+        grace = now + timedelta(seconds=GRACE_SECONDS)
         with _LOCK:
-            _DATA.setdefault(group_openid, {})[member_openid] = {
+            _DATA.setdefault(str(group_openid), {})[full_mid] = {
                 "mute_until": _dt_to_rfc3339(dt),
+                "grace_until": _dt_to_rfc3339(grace),
                 "remaining_seconds": int((dt - now).total_seconds()),
-                "reason": reason or "",
-                "username": username or "",
+                "reason": str(reason or ""),
+                "username": str(username or "")[:32],
+                "suspect_since": "",
             }
+        print(f"[禁言监控] 📝 记录禁言: {full_mid}（保护期60s）")
     except Exception as e:
         print(f"[禁言监控] ⚠️ 记录禁言失败: {type(e).__name__}: {e}")
 
 
 def clear_mute(group_openid: str, member_openid: str):
-    """从记录中删除某条（到期/解除）。"""
     try:
         with _LOCK:
-            g = _DATA.get(group_openid)
-            if g and member_openid in g:
-                del g[member_openid]
+            g = _DATA.get(str(group_openid))
+            if g and str(member_openid) in g:
+                del g[str(member_openid)]
                 if not g:
-                    _DATA.pop(group_openid, None)
+                    _DATA.pop(str(group_openid), None)
     except Exception:
         pass
 
@@ -201,9 +257,6 @@ def get_active_count() -> int:
 
 # ==================== GET 查询接口 ====================
 async def _get_group_mutes(group_openid: str) -> tuple:
-    """GET 查询某群真实禁言列表。返回 (global_mode, members_list)。
-    global_mode: 全员禁言模式（'all'/'partial'/'none'）；members_list: [{member_openid, mute_expire_at}]
-    失败返回 ('none', [])，绝不抛出。"""
     import aiohttp
     try:
         import official_bot_adapter as _oba
@@ -234,6 +287,7 @@ async def _get_group_mutes(group_openid: str) -> tuple:
         out = []
         for m in members:
             if isinstance(m, dict) and m.get("member_openid"):
+                # 完整 OpenID，绝不截断
                 out.append({"member_openid": str(m["member_openid"]),
                             "mute_expire_at": str(m.get("mute_expire_at") or "")})
         return mode, out
@@ -244,22 +298,18 @@ async def _get_group_mutes(group_openid: str) -> tuple:
 
 # ==================== 巡检 ====================
 async def _scan_once():
-    """一次巡检。"""
     if _scan_lock.locked():
         return
     async with _scan_lock:
         with _LOCK:
-            snapshot = [list(m.keys()) for m in _DATA.values()]
-        groups = list(_DATA.keys())
+            groups = list(_DATA.keys())
         if not groups:
             return
-        # 限流：最多查 28 群
         groups = groups[:MAX_SCAN_PER_ROUND]
         import time as _t
-        now_ts = _t.time()
         for gid in groups:
-            # 每群间隔 >= 1 秒
             last = _last_scan_ts.get(gid, 0)
+            now_ts = _t.time()
             if now_ts - last < PER_GROUP_GAP:
                 await asyncio.sleep(PER_GROUP_GAP - (now_ts - last))
             _last_scan_ts[gid] = _t.time()
@@ -268,58 +318,64 @@ async def _scan_once():
 
 
 async def _scan_group(group_openid: str):
-    """巡检单个群。"""
     try:
         mode, members = await _get_group_mutes(group_openid)
-        # 全员禁言则跳过（避免误判）
         if mode != "none":
-            print(f"[禁言监控] ⏭️ 群{group_openid[:12]} 全员禁言 mode={mode}，跳过监控")
+            print(f"[禁言监控] ⏭️ 群{str(group_openid)[:12]} 全员禁言 mode={mode}，跳过监控")
             return
         with _LOCK:
-            local = dict(_DATA.get(group_openid, {}))
+            local = dict(_DATA.get(str(group_openid), {}))
         now = _now_dt()
-        remote = {}
+        remote = set()
         for m in members:
             mid = m["member_openid"]
             exp = _parse_rfc3339(m["mute_expire_at"])
             if exp is None:
-                # 格式异常：跳过并打日志
-                print(f"[禁言监控] ⚠️ 成员 {mid[:12]} mute_expire_at 格式异常: {m['mute_expire_at']!r}，跳过")
+                print(f"[禁言监控] ⚠️ 成员 {mid[:12]} mute_expire_at 格式异常，跳过")
                 continue
-            remote[mid] = exp
+            remote.add(mid)
 
         for mid, rec in local.items():
             local_until = _parse_rfc3339(rec.get("mute_until"))
             if not local_until:
                 clear_mute(group_openid, mid)
                 continue
-            # ===== 【自然到期防呆】=====
-            # 已到期，或距离到期不足 5 秒 → 视为自然到期，清理记录，绝不补刀
+            # ① 自然到期防呆：到期或剩余<=5s → 清理不补刀
             if now >= local_until or (local_until - now).total_seconds() <= 5:
                 clear_mute(group_openid, mid)
-                print(f"[禁言监控] ⏰ {rec.get('username', mid)} 禁言自然到期（剩余≤5s/已到期），移除记录，不补刀")
+                print(f"[禁言监控] ⏰ {rec.get('username', mid[:12])} 禁言自然到期（剩余≤5s），移除记录，不补刀")
                 continue
-            # ===== 【补刀条件收紧】=====
-            # 仅当 now < mute_until - 5秒 且接口里确实没有该用户，才判定被管理员提前解禁 → 补刀
-            if mid not in remote:
-                print(f"♻️ 检测到 {rec.get('username', mid)} 被提前解禁，已重新禁言至 {_dt_to_rfc3339(local_until)}")
+            # ② 新禁言保护期：grace_until 内跳过，不检测不补刀
+            grace = _parse_rfc3339(rec.get("grace_until"))
+            if grace and now < grace:
+                print(f"[禁言监控] 🛡️ {rec.get('username', mid[:12])} 处于保护期，跳过巡检")
+                continue
+            # ③ 接口里有 → 正常，清除疑似标记
+            if mid in remote:
+                if rec.get("suspect_since"):
+                    with _LOCK:
+                        if str(group_openid) in _DATA and mid in _DATA[str(group_openid)]:
+                            _DATA[str(group_openid)][mid]["suspect_since"] = ""
+                continue
+            # ④ 接口无 → 二次确认
+            suspect = _parse_rfc3339(rec.get("suspect_since"))
+            if not suspect:
+                # 第一次查无：记疑似解禁，等 30s 再查
+                with _LOCK:
+                    if str(group_openid) in _DATA and mid in _DATA[str(group_openid)]:
+                        _DATA[str(group_openid)][mid]["suspect_since"] = _dt_to_rfc3339(now)
+                print(f"[禁言监控] 🔍 {rec.get('username', mid[:12])} 接口暂未查到，标记疑似解禁（30s后二次确认）")
+                continue
+            # 第二次（间隔>=30s）仍无 → 判定被提前解禁 → 补刀
+            if (now - suspect).total_seconds() >= CONFIRM_GAP:
+                print(f"♻️ 检测到 {rec.get('username', mid[:12])} 连续两次未在禁言列表，判定被提前解禁，已重新禁言")
                 await _reban(group_openid, mid, local_until, rec)
-            else:
-                # 接口到期时间比本地短（且也 > 5 秒剩余）→ 按本地覆盖
-                remote_until = remote[mid]
-                if remote_until < local_until and (local_until - now).total_seconds() > 5:
-                    print(f"♻️ 检测到 {rec.get('username', mid)} 禁言被缩短（{_dt_to_rfc3339(remote_until)} < {_dt_to_rfc3339(local_until)}），已重新禁言")
-                    await _reban(group_openid, mid, local_until, rec)
-                elif remote_until < local_until:
-                    # 剩余 ≤5 秒且接口更短 → 自然到期，清理不补刀
-                    clear_mute(group_openid, mid)
-                    print(f"[禁言监控] ⏰ {rec.get('username', mid)} 禁言临期（接口更短且剩余≤5s），移除记录，不补刀")
+            # 未满 30s 继续等
     except Exception as e:
         print(f"[禁言监控] ⚠️ 巡检群异常: {type(e).__name__}: {e}")
 
 
 async def _reban(group_openid: str, member_openid: str, until: datetime, rec: dict):
-    """按本地 mute_until 重新禁言。错误 40103004 等确定性错误 → 删记录不重试。"""
     if _RESTRICT_FN is None:
         return
     try:
@@ -327,7 +383,7 @@ async def _reban(group_openid: str, member_openid: str, until: datetime, rec: di
         remaining = max(1, int((until - now).total_seconds()))
         ok, err = await _RESTRICT_FN(group_openid, member_openid, remaining)
         if ok:
-            print(f"[禁言监控] ✅ 已重新禁言 {rec.get('username', member_openid)}")
+            print(f"[禁言监控] ✅ 已重新禁言 {rec.get('username', member_openid[:12])}")
         else:
             errs = str(err or "")
             if "40103004" in errs or "无操作权限" in errs or "无权" in errs:
@@ -360,8 +416,6 @@ async def _persist_loop():
 
 # ==================== 启动 ====================
 def start(loop=None, restrict_fn=None, get_time_fn=None):
-    """启动监控（幂等）。主程序 official_bot_main() 里调用。
-    loop: 主事件循环；restrict_fn: 重新禁言回调；get_time_fn: 可信时间回调。"""
     global _LOOP, _RESTRICT_FN, _GET_TIME_FN
     if _LOOP is not None:
         return

@@ -9384,7 +9384,8 @@ class MessageHandler:
                     _txt_verify = (self._extract_pure_text(data) or "").strip()
                     _uoid_v = (data or {}).get("_official_user_openid") or ""
                     _rec = _待验.get(str(_uoid_v))
-                    if _rec and _txt_verify in ("验证", "!验证", "！验证", "人机验证"):
+                    if _rec and _txt_verify in ("验证", "!验证", "！验证", "人机验证",
+                                                  "/验证", "/防人机", "！防人机", "/人机验证"):
                         print(f"[防人机] 🔓 收到文字验证，解除禁言: {str(_uoid_v)[:10]}...")
                         asyncio.create_task(self._处理验证通过("", str(_uoid_v),
                                                               _rec.get("group_openid", "")))
@@ -11770,16 +11771,17 @@ class MessageHandler:
                     # 仅 OneBot 模式：从文本提取纯数字 QQ 号
                     target_qq = part
             
-            # 解析时长
+            # 解析时长（支持 天/小时/分钟/秒 组合；失败回显错误，不默默兜底600）
             if duration_text:
-                duration = self._parse_duration(duration_text)
+                try:
+                    import mute_monitor
+                    duration, _err_dur = mute_monitor.解析时长文本(duration_text)
+                except Exception:
+                    duration, _err_dur = None, "❌ 时长格式错误，请使用如 3min / 2h / 1d"
+                if duration is None:
+                    return self._create_reply(message_type, user_id, group_id, _err_dur)
             else:
                 duration = 600  # 默认10分钟
-            
-            # 限制最大禁言时长（29天）
-            if duration > 2505600:
-                duration = 2505600
-                print(f"[禁言] 时长超过29天，自动调整为29天")
             
             # 检查是否有权限禁言（群主/群管/管理员均可，仅限本群）
             _作者禁 = dict((raw_message_data or {}).get("sender") or {})
