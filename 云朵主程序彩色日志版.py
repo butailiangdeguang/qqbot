@@ -8788,6 +8788,22 @@ class MessageHandler:
                 try:
                     _ok, _err = await _oba.restrict_group_member(group_openid, member_openid, duration)
                     if _ok:
+                        # ===== 禁言/解禁 → 同步禁言监控持久化（断点续传）=====
+                        try:
+                            import mute_monitor
+                            if duration and int(duration) > 0:
+                                # 禁言成功 → 记录
+                                from datetime import timedelta as _td_mm
+                                _到期 = await 获取可信当前时间() + _td_mm(seconds=int(duration))
+                                mute_monitor.record_mute(
+                                    group_openid, member_openid, _到期,
+                                    reason="禁言", username=str(member_openid)[:12])
+                            else:
+                                # 解禁成功 → 主动解禁防呆：清除本地记录，巡检不再补刀
+                                mute_monitor.clear_mute(group_openid, member_openid)
+                                print(f"[禁言] 🔓 解禁成功，已清除禁言监控记录: {member_openid[:12]}...")
+                        except Exception as _e_rec:
+                            print(f"[禁言] ⚠️ 同步禁言监控失败: {_异常详情(_e_rec)}")
                         return True
                     print(f"[禁言] ❌ 第{_i}/{retries}次失败: {_err}")
                     # 确定性错误（无权限等）→ 不再重试
@@ -9030,6 +9046,14 @@ class MessageHandler:
                     _ok_mute, _err_mute = await asyncio.wait_for(
                         _oba_fs.restrict_group_member(_gopen, _mopen, 600), timeout=15)
                     _禁言成功 = bool(_ok_mute)
+                    if _禁言成功:
+                        try:
+                            import mute_monitor
+                            from datetime import timedelta as _td_fs
+                            _到期_fs = await 获取可信当前时间() + _td_fs(seconds=600)
+                            mute_monitor.record_mute(_gopen, _mopen, _到期_fs, reason="防刷屏")
+                        except Exception:
+                            pass
                     print(f"[前置防刷屏] {'✅ 已禁言10分钟' if _禁言成功 else '⚠️ 禁言失败'} "
                           f"user={_mopen[:10]}... {_err_mute or ''}")
                 else:
@@ -11791,6 +11815,16 @@ class MessageHandler:
                         group_openid, member_openid, duration
                     )
                     if ok:
+                        try:
+                            if duration and int(duration) > 0:
+                                import mute_monitor
+                                from datetime import timedelta as _td_cmd
+                                _到期_cmd = await 获取可信当前时间() + _td_cmd(seconds=int(duration))
+                                mute_monitor.record_mute(
+                                    group_openid, member_openid, _到期_cmd,
+                                    reason="手动禁言", username=str(member_openid)[:12])
+                        except Exception:
+                            pass
                         return self._create_reply(
                             message_type, user_id, group_id,
                             f"🔨 已禁言 {member_openid[:10]}... {self._format_duration(duration)}（官方接口）"
@@ -19354,6 +19388,23 @@ async def official_bot_main(handler):
         print("[时间校准] 🚀 后台时间校准任务已启动（首次立即刷新 + 每3600秒）")
     except Exception as _e_tm:
         print(f"[时间校准] ⚠️ 启动后台校准任务失败: {_异常详情(_e_tm)}")
+
+    # ===== 禁言监控：持久化 + 断点续传（独立模块，崩溃不影响主程序）=====
+    try:
+        import mute_monitor
+        async def _可信时间_cb():
+            return await 获取可信当前时间()
+        def _禁言回调(goid, mid, dur):
+            import official_bot_adapter as _oba_mm
+            return _oba_mm.restrict_group_member(goid, mid, dur)
+        mute_monitor.start(
+            asyncio.get_running_loop(),
+            restrict_fn=_禁言回调,
+            get_time_fn=_可信时间_cb,
+        )
+        print("[禁言监控] 🚀 禁言状态持久化监控已启动（30s巡检 + 60s持久化）")
+    except Exception as _e_mm:
+        print(f"[禁言监控] ⚠️ 启动监控失败（不影响主程序）: {_异常详情(_e_mm)}")
 
     # ===== 本地网页中控台：启动 + 注册回调（独立线程，崩溃不影响主程序）=====
     try:
