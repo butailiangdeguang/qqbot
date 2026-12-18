@@ -11765,7 +11765,8 @@ class MessageHandler:
             # 遍历参数（只从文本里提取时长；官方模式的目标从 @ 里拿，不找纯数字QQ）
             for part in parts[1:]:  # 跳过命令本身
                 # 检查是否是时长（包含数字+单位，或纯数字）
-                if re.match(r'^(\d+)(s|秒|m|min|分钟|分|h|时|小时|d|天|w|周|月|M|年)?$', part, re.I):
+                # 组合单位匹配（28天20h / 3min / 1d），用 findall 检查是否由数字+单位序列构成
+                if re.fullmatch(r'(\d+\s*(?:天|日|d|小时|时|h|分钟|分|min|m|秒|s))+', part, re.I):
                     duration_text = part
                 elif not is_official and re.match(r'^\d{5,11}$', part):
                     # 仅 OneBot 模式：从文本提取纯数字 QQ 号
