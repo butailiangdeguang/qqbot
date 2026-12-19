@@ -7833,34 +7833,14 @@ class MessageHandler:
                                 _violate = True
                                 print(f"[图片审核] 🚨 OCR文字命中本地词库: {_ocr_hit!r}")
                                 break
-                    # ③ 严格判定：必须是"文字行 + 独立 YES/NO 行"两行结构
+                    # ③ 判定 YES/NO：只认明确的 YES（违规），格式不符一律保守放行，绝不误杀正常图片
                     if not _violate:
-                        # 去掉第一行（识别文字）后，剩下的行去掉空白/标点必须是纯 YES 或纯 NO
-                        _rest = _lines[1:] if len(_lines) > 1 else []
-                        if len(_rest) == 1:
-                            _last = _re_img.sub(r'[^A-Za-z]', '', _rest[0]).upper()
-                            if _last == "YES":
-                                _violate = True
-                            elif _last == "NO":
-                                _violate = False
-                            else:
-                                # 第二行不是纯 YES/NO（夹杂吐槽）→ 从严拦截
-                                print(f"[图片审核] ⚠️ 模型第二行非纯YES/NO，从严拦截: {answer[:120]!r}")
-                                _violate = True
-                        elif len(_rest) == 0:
-                            # 单行回复：必须是纯 YES/NO（去掉空白后只有 YES 或 NO），否则视为夹杂吐槽，从严拦截
-                            _raw_single = _lines[0].replace(" ", "").strip().upper() if _lines else ""
-                            if _raw_single == "YES":
-                                _violate = True
-                            elif _raw_single == "NO":
-                                _violate = False
-                            else:
-                                print(f"[图片审核] ⚠️ 模型单行回复夹杂内容，从严拦截: {answer[:120]!r}")
-                                _violate = True
-                        else:
-                            # 超过两行（夹杂吐槽）→ 从严拦截
-                            print(f"[图片审核] ⚠️ 模型回复多行夹杂吐槽，从严拦截: {answer[:120]!r}")
+                        _has_yes = _re_img.search(r'YES', answer.upper())
+                        if _has_yes:
                             _violate = True
+                        else:
+                            # 无明确 YES（含格式不符/夹杂吐槽/无 YES/NO）→ 保守放行，避免正常图片被误杀
+                            print(f"[图片审核] ⚪ 模型未明确判定违规（无YES），保守放行: {answer[:80]!r}")
 
                     if not _violate:
                         print("[图片审核] ✅ 判定安全，放行")
