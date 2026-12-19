@@ -19814,8 +19814,12 @@ async def _official_ws_session(handler, openid_map, save_map, intents, label, ga
                                         if hasattr(handler, "anti_recall") and handler.anti_recall:
                                             handler.anti_recall.record_message(onebot)
                                         print(f"[适配器] 📝 已记录全量群聊消息（防撤回缓存）")
-                                        # 中控台推送（失败静默，不影响主流程）
-                                        web_panel.push_message(onebot)
+                                        # 中控台推送（失败静默，不影响主流程；web_panel 可能未加载，安全兜底）
+                                        try:
+                                            import web_panel as _wp_push
+                                            _wp_push.push_message(onebot)
+                                        except Exception:
+                                            pass
                                     except Exception as e:
                                         print(f"[适配器] ⚠️ 记录全量消息失败: {e}")
                                     # ③ 违禁词检测（全量普通消息不阻塞主循环，改为后台异步任务执行）

@@ -84,6 +84,22 @@ def _parse_rfc3339(s):
 
 
 # ==================== 时长解析（支持组合）====================
+
+
+def _异常详情(e):
+    """异常格式化（本地实现，避免依赖主程序）。"""
+    try:
+        _t = type(e).__name__
+        _m = str(e).strip()
+        if _m:
+            return f"{_t}: {_m}"
+        _r = repr(e)
+        if _r and _r != f"{_t}()":
+            return f"{_t}: {_r}"
+        return f"{_t}（无详细错误信息）"
+    except Exception:
+        return str(type(e).__name__)
+
 def 解析时长文本(text: str):
     """解析时长文本为秒数。支持天/日/d、小时/h、分钟/min/m、秒/s 任意组合。
     如：28天20h、3min、1d、30s、2小时30分。超过 30 天截断。
@@ -297,10 +313,55 @@ async def _get_group_mutes(group_openid: str) -> tuple:
 
 
 # ==================== 巡检 ====================
+
+
+async def _reload_from_file():
+    """巡检前从 active_mutes.json 合并外部写入的记录，确保断点续传/定时任务记录可见。
+    不删除内存已有但文件里没有的记录（保留巡检中的疑似/补刀状态）。"""
+    try:
+        if not os.path.exists(MUTE_FILE):
+            return
+        with open(MUTE_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return
+        now = _now_dt()
+        with _LOCK:
+            for gid, members in raw.items():
+                if not isinstance(members, dict):
+                    continue
+                g = _DATA.setdefault(str(gid), {})
+                for mid, rec in members.items():
+                    if not isinstance(rec, dict):
+                        continue
+                    full_mid = str(mid or "").strip()
+                    if not full_mid:
+                        continue
+                    until = _parse_rfc3339(rec.get("mute_until"))
+                    if not until:
+                        continue
+                    # 文件里有而内存没有 → 合并进来（未到期才保留）
+                    if full_mid not in g and until > now:
+                        g[full_mid] = {
+                            "mute_until": _dt_to_rfc3339(until),
+                            "grace_until": rec.get("grace_until", ""),
+                            "remaining_seconds": max(0, int((until - now).total_seconds())),
+                            "reason": rec.get("reason", ""),
+                            "username": str(rec.get("username", "") or "")[:32],
+                            "suspect_since": rec.get("suspect_since", ""),
+                        }
+    except Exception as e:
+        print(f"[禁言监控] ⚠️ 重载文件异常: {type(e).__name__}: {e}")
+
 async def _scan_once():
     if _scan_lock.locked():
         return
     async with _scan_lock:
+        # ===== 巡检前合并 active_mutes.json 外部写入的记录（定时任务/其他进程），确保续上 =====
+        try:
+            await _reload_from_file()
+        except Exception as _e_rl:
+            print(f"[禁言监控] ⚠️ 巡检前重载文件失败: {_异常详情(_e_rl)}")
         with _LOCK:
             groups = list(_DATA.keys())
         if not groups:
