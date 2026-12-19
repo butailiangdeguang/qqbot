@@ -31,7 +31,7 @@ PERSIST_INTERVAL = 60     # 60 秒持久化
 HTTP_TIMEOUT = 5          # 请求超时 5 秒
 PER_GROUP_GAP = 1.0       # 每群间隔 >= 1 秒
 MAX_SCAN_PER_ROUND = 28   # 单次巡检最多 28 群
-GRACE_SECONDS = 60        # 新禁言保护期（60 秒）
+GRACE_SECONDS = 15        # 新禁言保护期（15 秒，避免群主秒解禁被跳过）
 CONFIRM_GAP = 30          # 二次确认间隔（>=30 秒）
 MAX_MUTE_SECONDS = 30 * 24 * 3600   # 30 天上限
 
@@ -357,14 +357,15 @@ async def _scan_group(group_openid: str):
                         if str(group_openid) in _DATA and mid in _DATA[str(group_openid)]:
                             _DATA[str(group_openid)][mid]["suspect_since"] = ""
                 continue
-            # ④ 接口无 → 二次确认
+            # ④ 接口无 → 二次确认（明确日志：记录存在但接口已解禁）
+            print(f"[禁言监控] 🔍 记录存在但接口查询已解禁: {rec.get('username', mid[:12])} "
+                  f"mute_until={_dt_to_rfc3339(local_until)}（等待二次确认后补刀）")
             suspect = _parse_rfc3339(rec.get("suspect_since"))
             if not suspect:
                 # 第一次查无：记疑似解禁，等 30s 再查
                 with _LOCK:
                     if str(group_openid) in _DATA and mid in _DATA[str(group_openid)]:
                         _DATA[str(group_openid)][mid]["suspect_since"] = _dt_to_rfc3339(now)
-                print(f"[禁言监控] 🔍 {rec.get('username', mid[:12])} 接口暂未查到，标记疑似解禁（30s后二次确认）")
                 continue
             # 第二次（间隔>=30s）仍无 → 判定被提前解禁 → 补刀
             if (now - suspect).total_seconds() >= CONFIRM_GAP:
