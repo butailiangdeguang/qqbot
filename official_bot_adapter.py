@@ -2045,7 +2045,8 @@ async def official_bot_main():
                     "op": 2,
                     "d": {
                         "token": f"QQBot {token}",
-                        "intents": 1 << 25,
+                        # 订阅消息事件(1<<25) + 群成员事件(1<<24，含加入/退出/角色变更)
+                        "intents": (1 << 25) | (1 << 24),
                         "shard": [0, 1],
                         "properties": {
                             "os": "Windows",

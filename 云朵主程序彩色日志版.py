@@ -19700,6 +19700,48 @@ async def _official_ws_session(handler, openid_map, save_map, intents, label, ga
                                 except Exception as _e:
                                     print(f"[适配器] ⚠️ 群成员加入事件处理异常: {_e}")
                                 continue
+                            # ===== 群成员退出（GROUP_MEMBER_REMOVE）→ 退群通知 =====
+                            if _evt_type == "GROUP_MEMBER_REMOVE":
+                                try:
+                                    _d = data.get("d", {}) or {}
+                                    _goid = _d.get("group_openid", "") or _d.get("group_id", "")
+                                    _mid = _d.get("member_openid", "") or ""
+                                    _uoid = _d.get("user_openid", "") or _mid
+                                    if _goid and _mid:
+                                        _fg = openid_to_int(_goid)
+                                        _fu = openid_to_int(_mid)
+                                        import official_bot_adapter as _oba_rm
+                                        _oba_rm.register_group_mapping(str(_fg), _goid)
+                                        _oba_rm.register_user_mapping(str(_fu), _mid)
+                                        # 官方事件无操作者信息，无法区分被踢/主动退群，按"主动退群"处理
+                                        _notice_rm = {
+                                            "post_type": "notice",
+                                            "notice_type": "group_decrease",
+                                            "sub_type": "leave",
+                                            "group_id": _fg,
+                                            "user_id": _fu,
+                                            "operator_id": _fu,
+                                            "self_id": handler.bot_self_id or "",
+                                            "_official_group_openid": _goid,
+                                            "_official_user_openid": _uoid,
+                                        }
+                                        # 同步退群清理：清空该成员刷屏/禁言监控记录
+                                        try:
+                                            import mute_monitor
+                                            mute_monitor.clear_mute(_goid, _mid)
+                                        except Exception:
+                                            pass
+                                        print(f"[适配器] 👋 收到群成员退出事件: group={_goid} member={_mid}")
+                                        # 触发退群通知（异步，失败静默）
+                                        try:
+                                            _kw = getattr(handler, "kick_notify", None)
+                                            if _kw:
+                                                asyncio.create_task(_kw.handle_group_decrease(_notice_rm, handler))
+                                        except Exception as _e_rmn:
+                                            print(f"[适配器] ⚠️ 退群通知异常: {_e_rmn}")
+                                except Exception as _e:
+                                    print(f"[适配器] ⚠️ 群成员退出事件处理异常: {_e}")
+                                continue
                             # ===== 按钮交互事件（INTERACTION_CREATE）→ 防人机验证解禁 =====
                             # 官方字段：id, type(11=消息按钮), scene, group_openid, group_member_openid,
                             #          data.resolved.button_data / button_id
