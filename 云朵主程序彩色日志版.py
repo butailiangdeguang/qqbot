@@ -19375,8 +19375,9 @@ async def official_bot_main(handler):
     # ===== 禁言监控：持久化 + 断点续传（独立模块，崩溃不影响主程序）=====
     try:
         import mute_monitor
-        async def _可信时间_cb():
-            return await 获取可信当前时间()
+        # 时间回调必须是【同步】函数（mute_monitor 内部同步调用 _now_dt，不能 await）
+        def _可信时间_cb():
+            return 获取本地兜底时间()
         def _禁言回调(goid, mid, dur):
             import official_bot_adapter as _oba_mm
             return _oba_mm.restrict_group_member(goid, mid, dur)
