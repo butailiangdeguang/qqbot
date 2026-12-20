@@ -5050,7 +5050,7 @@ async def 转码为mp4(输入路径: str) -> str:
 
 
 
-async def 下载B站视频DASH(bvid: str, 输出目录: str = "data/temp_video", 消息_id: str = "") -> tuple:
+async def 下载B站视频DASH(bvid: str, 输出目录: str = "data/temp_video", 消息_id: str = "", 允许超长: bool = False) -> tuple:
     """【bilibili_api + DASH】按 BVID 下载 B站视频（视频流+音频流并发下载 → ffmpeg 合并 mp4）。
 
     流程：
@@ -5119,10 +5119,12 @@ async def 下载B站视频DASH(bvid: str, 输出目录: str = "data/temp_video",
         print(f"[DASH下载] ❌ 获取视频信息失败: {_异常详情(_e)}")
         return False, f"❌ 获取视频信息失败", ""
 
-    # ===== 3. 时长判断：超过 20 分钟不下载 =====
-    if _duration > 1200:
+    # ===== 3. 时长判断：超过 20 分钟不下载（允许超长=True 时豁免，如超管强制下载） =====
+    if _duration > 1200 and not 允许超长:
         print(f"[DASH下载] ⏱️ 时长 {_duration}s > 1200s，不下载")
         return False, f"🎬 视频太长，请前往B站观看：\nhttps://www.bilibili.com/video/{_bvid}\n📺 {_title}", _title
+    if _duration > 1200 and 允许超长:
+        print(f"[DASH下载] ⏬ 超管强制下载：时长 {_duration}s 已豁免 20 分钟限制")
 
     # ===== 4. 获取 DASH 流直链 =====
     try:
@@ -13672,7 +13674,7 @@ class MessageHandler:
             async def _fd_task():
                 try:
                     mp4_path = ""
-                    _ok_dash, _dash_res, _dash_title = await 下载B站视频DASH(bvid, 消息_id=_mid)
+                    _ok_dash, _dash_res, _dash_title = await 下载B站视频DASH(bvid, 消息_id=_mid, 允许超长=True)
                     if _ok_dash and _dash_res:
                         mp4_path = _dash_res
                         title = str(_dash_title or title)
