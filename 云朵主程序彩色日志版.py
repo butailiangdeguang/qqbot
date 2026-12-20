@@ -9300,8 +9300,10 @@ class MessageHandler:
                     if _rt_s[:5].startswith(("/强制下载", "!强制下载", "！强制下载")):
                         print(f"[B站解析] 🚀 检测到强制下载指令，直接走超管强制下载分支")
                         # 从消息里提取 B站 链接（兼容标题+链接混合）
+                        # 注意：此处必须本地 import re（外层 9314 的 import 在后面，re 会 UnboundLocalError）
+                        import re as _re_fd2
                         _fd_url_s = ""
-                        _fd_m = re.search(r'(?:https?://)?(?:www\.)?bilibili\.com/video/(?:BV[0-9A-Za-z]{10}|av\d+)|https?://(?:b23\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili\d+\.cn)/\w+', _rt_s, re.IGNORECASE)
+                        _fd_m = _re_fd2.search(r'(?:https?://)?(?:www\.)?bilibili\.com/video/(?:BV[0-9A-Za-z]{10}|av\d+)|https?://(?:b23\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili\d+\.cn)/\w+', _rt_s, _re_fd2.IGNORECASE)
                         if _fd_m:
                             _fd_url_s = _fd_m.group(0)
                         if _fd_url_s and not _fd_url_s.startswith("http"):
