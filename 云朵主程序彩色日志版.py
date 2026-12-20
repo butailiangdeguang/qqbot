@@ -9293,6 +9293,14 @@ class MessageHandler:
                 else:
                     raw_text = self._extract_pure_text(data)
                 print(f"[B站解析] 📨 消息进入B站检测: {str(raw_text)[:80]!r}")
+                # 【关键】跳过 /强制下载 指令消息：超管强制下载走独立分支，不受20分钟限制
+                try:
+                    _rt_s = str(raw_text).strip() if isinstance(raw_text, str) else ""
+                    if _rt_s[:5].startswith(("/强制下载", "!强制下载", "！强制下载")):
+                        print(f"[B站解析] ⏭️ 检测到强制下载指令，跳过自动解析（走超管强制下载分支）")
+                        return None
+                except Exception:
+                    pass
                 import re
                 _bili_url = None
                 # 先扫整段消息里的 B站链接
@@ -20454,6 +20462,14 @@ async def poll_adapter(handler):
                                 try:
                                     if hasattr(handler, 'video_parser') and handler.video_parser:
                                         _raw_text = data.get("message", "") or data.get("raw_message", "")
+                                        # 【关键】跳过 /强制下载 指令消息：超管强制下载不受20分钟限制，走独立指令分支
+                                        try:
+                                            _rt_strip = str(_raw_text).strip() if isinstance(_raw_text, str) else ""
+                                            if _rt_strip[:5].startswith(("/强制下载", "!强制下载", "！强制下载")):
+                                                print(f"[B站解析] ⏭️ 检测到强制下载指令，跳过自动解析（走超管强制下载分支）")
+                                                return None
+                                        except Exception:
+                                            pass
                                         if isinstance(_raw_text, list):
                                             _raw_text = "".join([s.get("data", {}).get("text", "") if isinstance(s, dict) else "" for s in _raw_text])
                                         import re as _vre
