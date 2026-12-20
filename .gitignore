@@ -57,3 +57,6 @@ config.local.py
 *.TXT
 UpgradeLog.htm
 1111111.TXT
+
+ar_cn_pack/
+
