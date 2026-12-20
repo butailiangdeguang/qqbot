@@ -9306,9 +9306,14 @@ class MessageHandler:
                             _fd_url_s = _fd_m.group(0)
                         if _fd_url_s and not _fd_url_s.startswith("http"):
                             _fd_url_s = "https://" + _fd_url_s
-                        return await self._force_download_bili(group_id, str(user_id), _fd_url_s or _rt_s.split(None,1)[-1], data)
-                except Exception:
-                    pass
+                        _fd_r = await self._force_download_bili(group_id, str(user_id), _fd_url_s or _rt_s.split(None,1)[-1], data)
+                        print(f"[B站解析] 🔍 强制下载返回: {type(_fd_r).__name__}={_fd_r}")
+                        if _fd_r:
+                            return _fd_r
+                except Exception as _e_fd:
+                    import traceback as _tb_fd
+                    print(f"[B站解析] ⚠️ 强制下载调用异常（将走普通解析）: {_异常详情(_e_fd)}")
+                    _tb_fd.print_exc()
                 import re
                 _bili_url = None
                 # 先扫整段消息里的 B站链接
