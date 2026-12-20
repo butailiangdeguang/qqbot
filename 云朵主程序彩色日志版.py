@@ -17811,6 +17811,8 @@ async def 发送图文入群欢迎(群openid: str, 新人openid: str,
             _img = 图片路径
         elif os.path.exists(_默认欢迎图):
             _img = _默认欢迎图
+        # 【调试】确认图片路径选择与是否走图文
+        print(f"[入群欢迎] 🎯 图片路径选择: 传入={bool(图片路径)} 默认图存在={os.path.exists(_默认欢迎图)} _img={os.path.basename(_img) if _img else 'None（将纯文本）'}")
 
         _url = f"https://api.bot.qq.com/v2/groups/{群openid}/messages"
         _headers = {"Authorization": f"QQBot {_token}", "Content-Type": "application/json"}
