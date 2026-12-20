@@ -13715,8 +13715,13 @@ class MessageHandler:
                         await 安全发送群文本(_g_open, f"❌ 强制下载失败：文件 {_sz//1024//1024}MB 超过 500MB 上限",
                                             _mid, _调用来源="强制下载-超文件")
                         return
-                    # 发送视频（被动回复）
-                    await self._bili_send_official(group_id, f"🎬 《{title}》\n[视频]", msg_id=_mid, group_openid=_g_open)
+                    # 发送视频（被动回复，用 发送视频 上传并发送，绝不发文本代替）
+                    _ok_send_v = await 发送视频(_g_open, _mid, mp4_path, str(title), str(user_id))
+                    if not _ok_send_v:
+                        print(f"[强制下载] ⚠️ 官方发送视频失败，降级发链接")
+                        await 安全发送群文本(_g_open,
+                            f"❌ 《{str(title)[:30]}》视频发送失败（文件过大或网络异常）\n🎬 可前往B站观看：\nhttps://www.bilibili.com/video/{bvid}",
+                            _mid, _调用来源="强制下载-视频失败")
                 except Exception as e:
                     print(f"[强制下载] ❌ 下载任务异常: {_异常详情(e)}")
                     try:
