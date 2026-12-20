@@ -9293,12 +9293,20 @@ class MessageHandler:
                 else:
                     raw_text = self._extract_pure_text(data)
                 print(f"[B站解析] 📨 消息进入B站检测: {str(raw_text)[:80]!r}")
-                # 【关键】跳过 /强制下载 指令消息：超管强制下载走独立分支，不受20分钟限制
+                # 【关键】/强制下载 指令消息：直接走超管强制下载分支，不受20分钟限制
+                # 注意：不能 return None（会中断 handle_message 导致指令分支不执行），直接调用并返回
                 try:
                     _rt_s = str(raw_text).strip() if isinstance(raw_text, str) else ""
                     if _rt_s[:5].startswith(("/强制下载", "!强制下载", "！强制下载")):
-                        print(f"[B站解析] ⏭️ 检测到强制下载指令，跳过自动解析（走超管强制下载分支）")
-                        return None
+                        print(f"[B站解析] 🚀 检测到强制下载指令，直接走超管强制下载分支")
+                        # 从消息里提取 B站 链接（兼容标题+链接混合）
+                        _fd_url_s = ""
+                        _fd_m = re.search(r'(?:https?://)?(?:www\.)?bilibili\.com/video/(?:BV[0-9A-Za-z]{10}|av\d+)|https?://(?:b23\.tv|bili2233\.cn|bili22\.cn|bili23\.cn|bili\d+\.cn)/\w+', _rt_s, re.IGNORECASE)
+                        if _fd_m:
+                            _fd_url_s = _fd_m.group(0)
+                        if _fd_url_s and not _fd_url_s.startswith("http"):
+                            _fd_url_s = "https://" + _fd_url_s
+                        return await self._force_download_bili(group_id, str(user_id), _fd_url_s or _rt_s.split(None,1)[-1], data)
                 except Exception:
                     pass
                 import re
@@ -20462,12 +20470,20 @@ async def poll_adapter(handler):
                                 try:
                                     if hasattr(handler, 'video_parser') and handler.video_parser:
                                         _raw_text = data.get("message", "") or data.get("raw_message", "")
-                                        # 【关键】跳过 /强制下载 指令消息：超管强制下载不受20分钟限制，走独立指令分支
+                                        # 【关键】/强制下载 指令消息：直接走超管强制下载分支，不受20分钟限制
                                         try:
                                             _rt_strip = str(_raw_text).strip() if isinstance(_raw_text, str) else ""
                                             if _rt_strip[:5].startswith(("/强制下载", "!强制下载", "！强制下载")):
-                                                print(f"[B站解析] ⏭️ 检测到强制下载指令，跳过自动解析（走超管强制下载分支）")
-                                                return None
+                                                print(f"[B站解析] 🚀 检测到强制下载指令，直接走超管强制下载分支")
+                                                _fd_ur2 = ""
+                                                _fd_m2 = _vre.search(r'(?:https?://)?(?:www\\.)?bilibili\\.com/video/(?:BV[0-9A-Za-z]{10}|av\\d+)|https?://(?:b23\\.tv|bili2233\\.cn|bili22\\.cn|bili23\\.cn|bili\\d+\\.cn)/\\w+', _rt_strip, _vre.IGNORECASE) if '_vre' in dir() else None
+                                                if _fd_m2:
+                                                    _fd_ur2 = _fd_m2.group(0)
+                                                if _fd_ur2 and not _fd_ur2.startswith("http"):
+                                                    _fd_ur2 = "https://" + _fd_ur2
+                                                _fdr = await handler._force_download_bili(data.get("group_id"), str(data.get("user_id","")), _fd_ur2 or _rt_strip.split(None,1)[-1], data)
+                                                if _fdr:
+                                                    return _fdr
                                         except Exception:
                                             pass
                                         if isinstance(_raw_text, list):
