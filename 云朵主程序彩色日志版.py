@@ -12776,6 +12776,27 @@ class MessageHandler:
                 if reply:
                     return self._create_reply(message_type, user_id, group_id, reply)
                 return {"_handled": True}
+        # ========== 超管专属：/强制下载 <B站链接> ==========
+        if text_lower.startswith(("/强制下载", "!强制下载", "！强制下载")):
+            try:
+                import permissions as _perm_fd
+                _perm_fd.加载超管()
+                _super = set(_perm_fd.取超管集合())
+            except Exception:
+                _super = DEFAULT_ADMINS
+            # 权限校验：仅 DEFAULT_ADMINS / 超管
+            if str(user_id) not in _super:
+                print(f"[强制下载] ⛔ 权限不足: {user_id} 非超管")
+                return self._create_reply(message_type, user_id, group_id, "❌ 权限不足：仅超级管理员可用")
+            parts = text.split(None, 1)
+            if len(parts) < 2 or not parts[1].strip():
+                return self._create_reply(message_type, user_id, group_id, "❌ 请提供B站链接")
+            _fd_url = parts[1].strip()
+            # 只接受 B站链接
+            if not any(_d in _fd_url.lower() for _d in ("bilibili.com", "b23.tv", "bili2233.cn", "bili22.cn", "bili23.cn")):
+                return self._create_reply(message_type, user_id, group_id, "❌ 请提供B站链接")
+            print(f"[强制下载] 👑 超管请求强制下载: {user_id} url={_fd_url[:60]}")
+            return await self._force_download_bili(group_id, str(user_id), _fd_url, raw_message_data)
         # ========== B站视频自动解析命令（每群开关 + 权限分级） ==========
         if text_lower.startswith(("!视频解析", "！视频解析")):
             # 每群状态
@@ -13598,6 +13619,100 @@ class MessageHandler:
 # 【代码铁律】全局统一安全发送：所有发往官方 API 的群消息必须是被动回复
 # 无 msg_id 一律拦截，绝不主动发送（防频控封号）
 # ============================================================
+
+
+
+    async def _force_download_bili(self, group_id, user_id, url, data=None):
+        """【超管专属】强制下载 B站视频（/强制下载 <链接>）。
+        绕过：每群开关、群冷却、60s去重、20分钟时长限制。
+        仅受：2小时/500MB 极端上限兜底（防硬盘塞爆）。
+        全异步，被动回复（msg_seq 递增），失败友好提示，绝不卡死。"""
+        import re as _re_fd
+        try:
+            _evt = data if isinstance(data, dict) else {}
+            _mid = str(_evt.get("_official_msg_id") or _evt.get("message_id") or "").strip()
+            _g_open = (_evt.get("_official_group_openid") or
+                       (getattr(self, "_official_group_openid_cache", {}) or {}).get(str(group_id), ""))
+            print(f"[强制下载] 🚀 超管强制下载: group={group_id} url={url} msg_id={_mid[:24] or '（无）'}")
+            if not _mid:
+                print("[强制下载] ❌ 缺少原事件 msg_id，无法被动回复")
+                return {"_handled": True}
+
+            # ===== 解析链接 → 先 b23 短链，再拿视频信息 =====
+            _bili_url = url
+            if any(_d in url for _d in ("b23.tv","bili2233.cn","bili22.cn","bili23.cn","bili.cn","bili2.cn","bili3.cn")):
+                resolved = await self._resolve_b23_shortlink(url)
+                if resolved:
+                    _bili_url = resolved
+            info = await self.video_parser.parse_video(_bili_url)
+            if not info:
+                await 安全发送群文本(_g_open, f"❌ 强制下载失败：无法解析视频信息\n链接：{url}",
+                                    _mid, _调用来源="强制下载-解析失败")
+                return {"_handled": True}
+            bvid = str(info.get("bvid") or self.video_parser.extract_bvid(_bili_url) or "")
+            if not bvid or not _re_fd.fullmatch(r"(?:BV[0-9A-Za-z]{10}|av\d+)", bvid):
+                await 安全发送群文本(_g_open, f"❌ 强制下载失败：未能获取有效视频ID\n链接：{url}",
+                                    _mid, _调用来源="强制下载-BV非法")
+                return {"_handled": True}
+            duration = int(info.get("duration", 0) or 0)
+            title = str(info.get("title") or "B站视频")
+            print(f"[强制下载] 🔍 BV={bvid} 标题={title[:30]} 时长={duration}s")
+
+            # ===== 极端上限兜底：2小时 / 500MB =====
+            if duration > 7200:
+                await 安全发送群文本(_g_open, f"❌ 强制下载失败：视频时长 {duration//60} 分钟超过 2 小时上限（防止硬盘塞爆）",
+                                    _mid, _调用来源="强制下载-超时")
+                return {"_handled": True}
+
+            # ===== 发"正在强制下载"提示（被动回复，msg_seq 自动递增） =====
+            await 安全发送群文本(_g_open, f"⏬ 超管强制下载《{title[:30]}》...（{duration//60}分{duration%60}秒）",
+                                _mid, _调用来源="强制下载-提示")
+
+            # ===== 后台下载 + 发送 =====
+            async def _fd_task():
+                try:
+                    mp4_path = ""
+                    _ok_dash, _dash_res, _dash_title = await 下载B站视频DASH(bvid, 消息_id=_mid)
+                    if _ok_dash and _dash_res:
+                        mp4_path = _dash_res
+                        title = str(_dash_title or title)
+                    else:
+                        print(f"[强制下载] ⚠️ DASH 下载失败，尝试 yt-dlp 兜底")
+                        _path2 = await 转码为mp4(await self._bili_ytdlp_download(bvid))
+                        if _path2:
+                            mp4_path = _path2
+                    if not mp4_path or not os.path.exists(mp4_path):
+                        await 安全发送群文本(_g_open, f"❌ 强制下载失败：下载未生成文件", _mid, _调用来源="强制下载-无文件")
+                        return
+                    # 500MB 兜底
+                    _sz = os.path.getsize(mp4_path)
+                    if _sz > 500 * 1024 * 1024:
+                        await 安全发送群文本(_g_open, f"❌ 强制下载失败：文件 {_sz//1024//1024}MB 超过 500MB 上限",
+                                            _mid, _调用来源="强制下载-超文件")
+                        return
+                    # 发送视频（被动回复）
+                    await self._bili_send_official(group_id, f"🎬 《{title}》\n[视频]", msg_id=_mid, group_openid=_g_open)
+                except Exception as e:
+                    print(f"[强制下载] ❌ 下载任务异常: {_异常详情(e)}")
+                    try:
+                        await 安全发送群文本(_g_open, f"❌ 强制下载失败：{_异常详情(e)}", _mid, _调用来源="强制下载-异常")
+                    except Exception:
+                        pass
+            asyncio.create_task(_fd_task())
+            print(f"[强制下载] ✅ 已提交后台强制下载任务")
+            return {"_handled": True}
+        except Exception as e:
+            print(f"[强制下载] ❌ 强制下载异常: {_异常详情(e)}")
+            try:
+                _e2 = data if isinstance(data, dict) else {}
+                _mid2 = str(_e2.get("_official_msg_id") or "").strip()
+                _gopen2 = str(_e2.get("_official_group_openid") or "").strip()
+                if _mid2 and _gopen2:
+                    await 安全发送群文本(_gopen2, f"❌ 强制下载失败：{_异常详情(e)}", _mid2, _调用来源="强制下载-外层异常")
+            except Exception:
+                pass
+            return {"_handled": True}
+
 
     async def _bili_pick(self, group_id, user_id, index, max_duration=600):
         """用户回复数字 1-10：判断时长 → 发链接或后台下载发视频"""
