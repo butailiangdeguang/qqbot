@@ -2221,7 +2221,8 @@ def consume_channel_msg_id(fake_group_id: str):
 async def 发送群消息_显式seq(group_openid: str, msg_id: str, msg_seq: int,
                           msg_type: int = 0, content: str = "",
                           file_info: str = None,
-                          event_id: str = None) -> tuple:
+                          event_id: str = None,
+                          message_reference: dict = None) -> tuple:
     """底层统一发送：显式指定 msg_id + msg_seq，避免默认 msg_seq=1 被去重(40054005)。
 
     官方被动消息规则：
@@ -2259,6 +2260,10 @@ async def 发送群消息_显式seq(group_openid: str, msg_id: str, msg_seq: int
     elif event_id:
         payload["event_id"] = event_id
         payload["msg_seq"] = int(msg_seq)
+
+    # 引用回复：以"引用"形式关联原消息（官方 @ 的标准方式）
+    if message_reference:
+        payload["message_reference"] = message_reference
 
     print(f"[官方适配] 📤 发送 msg_type={msg_type} msg_seq={msg_seq} "
           f"msg_id={str(msg_id)[:24] if msg_id else '-'}")

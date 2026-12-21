@@ -13133,15 +13133,6 @@ class MessageHandler:
             # ===== 【安全气囊】本地违禁词发送前预检 =====
             文本 = 安全气囊文本预检(文本)
             _msg = f"[CQ:at,qq={user_id}] {文本}" if (add_at and user_id) else 文本
-            # ===== 官方模式下 @ 必须用 openid，不能直接用映射 id =====
-            if hasattr(self, "_official_mode") and self._official_mode and add_at and user_id:
-                try:
-                    _openid_at = (getattr(self, "_user_openid_cache", {}) or {}).get(str(user_id), "")
-                    if _openid_at:
-                        # QQ 官方 @ 格式：<@!openid>（带感叹号）
-                        _msg = f"<@!{_openid_at}> {文本}"
-                except Exception:
-                    pass
             if hasattr(self, "_official_mode") and self._official_mode:
                 import official_bot_adapter as _oba
                 _g = (getattr(self, "_official_group_openid_cache", {}) or {}).get(str(group_id))
@@ -13152,11 +13143,22 @@ class MessageHandler:
                     return False
                 if hasattr(_oba, "清洗群openid"):
                     _g = _oba.清洗群openid(_g)
-                # 官方被动回复：带 msg_id + msg_seq（msg_type=0 文本），避免主动消息 40034105
+                # 官方被动回复：带 msg_id + msg_seq，避免主动消息 40034105
                 if msg_id:
                     _seq_txt, _ = await _oba.分配msg_seq(msg_id)
-                    _ok, _err = await _oba.发送群消息_显式seq(
-                        _g, msg_id, _seq_txt, msg_type=0, content=_msg)
+                    # add_at 时：用 markdown(msg_type=2) 嵌入 <qqbot-at-user id="member_openid" /> 实现真正 @
+                    if add_at:
+                        _mopen_at = (getattr(self, "_user_openid_cache", {}) or {}).get(str(user_id), "")
+                        if _mopen_at:
+                            _md_at = f"<qqbot-at-user id=\"{_mopen_at}\" /> {文本}"
+                            _ok, _err = await _oba.发送群消息_显式seq(
+                                _g, msg_id, _seq_txt, msg_type=2, content=_md_at)
+                        else:
+                            _ok, _err = await _oba.发送群消息_显式seq(
+                                _g, msg_id, _seq_txt, msg_type=0, content=_msg)
+                    else:
+                        _ok, _err = await _oba.发送群消息_显式seq(
+                            _g, msg_id, _seq_txt, msg_type=0, content=_msg)
                 else:
                     _ok, _err = await _oba.send_group_text(int(group_id) if str(group_id).isdigit() else 0,
                                                            _msg, group_openid=_g)
