@@ -30,7 +30,7 @@ _verify_module()
 # ==================== 正常代码 ====================
 class AIDraw:
     def __init__(self):
-        # 读取智谱配置（优先 config.json，兼容旧环境变量）
+        # 读取 Agnes 配置（config.json 的 api/api_url，兼容旧 zhipu 字段）
         _cfg = {}
         try:
             import os as _os
@@ -40,19 +40,20 @@ class AIDraw:
                     _cfg = json.load(_f)
         except Exception:
             _cfg = {}
-        self.api_key = str(_cfg.get("zhipu_api") or os.environ.get("zhipu_api", "")).strip()
-        self.base_url = str(_cfg.get("zhipu_url") or os.environ.get("zhipu_url", "https://open.bigmodel.cn/api/paas/v4")).strip()
+        # Agnes 密钥/地址（优先 api/api_url，兼容旧 zhipu 字段）
+        self.api_key = str(_cfg.get("api") or os.environ.get("AGNES_API_KEY", "") or _cfg.get("zhipu_api") or "").strip()
+        self.base_url = str(_cfg.get("api_url") or os.environ.get("AGNES_BASE_URL", "https://api.agnes-ai.cn/v1") or _cfg.get("zhipu_url") or "https://api.agnes-ai.cn/v1").strip().rstrip("/")
             
         self.draw_dir = "data/ai_images"
         os.makedirs(self.draw_dir, exist_ok=True)
         
-        # 智谱画图模型
-        self.model = "cogview-3-flash"
+        # Agnes Image 2.5 Flash（最新免费画图模型）
+        self.model = "agnes-image-2.5-flash"
 
     async def _do_draw(self, prompt: str) -> tuple:
         """执行单次绘画请求（调用智谱 API）"""
         if not self.api_key:
-            return False, "未配置智谱 API 密钥（环境变量 zhipu_api）"
+            return False, "未配置 Agnes API 密钥（config.json 的 api 字段）"
 
         try:
             url = f"{self.base_url}/images/generations"
@@ -70,7 +71,7 @@ class AIDraw:
             connector = aiohttp.TCPConnector(force_close=True)
             
             async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
-                print(f"[AI绘画] 正在请求智谱接口...")
+                print(f"[AI绘画] 正在请求 Agnes Image 接口（{self.model}）...")
                 async with session.post(url, json=payload, headers=headers) as resp:
                     if resp.status != 200:
                         text = await resp.text()

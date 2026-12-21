@@ -13102,11 +13102,13 @@ class MessageHandler:
                     await self._发送群图片双模式(group_id, user_id, result)
                     print(f"[AI绘画] ✅ 生成成功: {result}")
                 else:
-                    await self._发送群文本双模式(group_id, user_id, f"❌ 绘画失败：{result}", add_at=True)
+                    # 不回退智谱，直接提示画师跑路了
+                    print(f"[AI绘画] ❌ Agnes 画图失败: {result}")
+                    await self._发送群文本双模式(group_id, user_id, "☁️ 画师跑路了，稍后再试试吧~", add_at=True)
             except Exception as e:
-                print(f"[AI绘画] 💥 后台任务异常: {e}")
+                print(f"[AI绘画] 💥 后台任务异常: {_异常详情(e)}")
                 try:
-                    await self._发送群文本双模式(group_id, user_id, "❌ 绘画任务出错了，请稍后再试", add_at=True)
+                    await self._发送群文本双模式(group_id, user_id, "☁️ 画师跑路了，稍后再试试吧~", add_at=True)
                 except Exception:
                     pass
 
