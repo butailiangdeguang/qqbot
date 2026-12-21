@@ -13062,15 +13062,6 @@ class MessageHandler:
             _draw_gopen = (getattr(self, "_official_group_openid_cache", {}) or {}).get(str(group_id), "")
         print(f"[AI绘画] 被动回复上下文: msg_id={_draw_mid[:24] or '（无，将主动消息）'} gopen={_draw_gopen[:12] or '（无）'}")
 
-        # ===== 发"正在作画"提示：用 msg_id 被动回复 =====
-        if _draw_mid and _draw_gopen:
-            try:
-                await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True, msg_id=_draw_mid)
-            except Exception:
-                pass
-        else:
-            await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True, msg_id=_draw_mid)
-        
         # 防重复执行锁
         lock_key = f"ai_draw_{group_id}"
         now = time.time()
@@ -13142,6 +13133,14 @@ class MessageHandler:
             # ===== 【安全气囊】本地违禁词发送前预检 =====
             文本 = 安全气囊文本预检(文本)
             _msg = f"[CQ:at,qq={user_id}] {文本}" if (add_at and user_id) else 文本
+            # ===== 官方模式下 @ 必须用 openid，不能直接用映射 id =====
+            if hasattr(self, "_official_mode") and self._official_mode and add_at and user_id:
+                try:
+                    _openid_at = (getattr(self, "_user_openid_cache", {}) or {}).get(str(user_id), "")
+                    if _openid_at:
+                        _msg = f"<@{_openid_at}> {文本}"
+                except Exception:
+                    pass
             if hasattr(self, "_official_mode") and self._official_mode:
                 import official_bot_adapter as _oba
                 _g = (getattr(self, "_official_group_openid_cache", {}) or {}).get(str(group_id))
