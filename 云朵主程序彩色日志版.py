@@ -10311,7 +10311,7 @@ class MessageHandler:
                 return self._create_reply(message_type, user_id, group_id, "❌ 请指定关键词\n示例: 画图 猫娘")
             
                         # 启动后台画图
-            await self._ai_draw(group_id, user_id, keyword)
+            await self._ai_draw(group_id, user_id, keyword, raw_message_data)
             # 🆕 强行告诉主程序：我处理完了，别往下走了！
             return {"_handled": True}
 
@@ -13049,9 +13049,27 @@ class MessageHandler:
             return "🌳 树洞今天打烊了，明天再来吧~"
 
     # 添加 _ai_draw 方法
-    async def _ai_draw(self, group_id: int, user_id: str, keyword: str) -> Dict:
+    async def _ai_draw(self, group_id: int, user_id: str, keyword: str, raw_message_data: dict = None) -> Dict:
         """AI 绘画（智能搜索 + 后台防卡死版）"""
         import time
+        # ===== 提取原事件 msg_id / group_openid（官方被动回复必须，否则 40034105）=====
+        _draw_mid = ""
+        _draw_gopen = ""
+        if isinstance(raw_message_data, dict):
+            _draw_mid = str(raw_message_data.get("_official_msg_id") or raw_message_data.get("message_id") or "").strip()
+            _draw_gopen = str(raw_message_data.get("_official_group_openid") or "").strip()
+        if not _draw_gopen:
+            _draw_gopen = (getattr(self, "_official_group_openid_cache", {}) or {}).get(str(group_id), "")
+        print(f"[AI绘画] 被动回复上下文: msg_id={_draw_mid[:24] or '（无，将主动消息）'} gopen={_draw_gopen[:12] or '（无）'}")
+
+        # ===== 发"正在作画"提示：用 msg_id 被动回复 =====
+        if _draw_mid and _draw_gopen:
+            try:
+                await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True)
+            except Exception:
+                pass
+        else:
+            await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True)
         
         # 防重复执行锁
         lock_key = f"ai_draw_{group_id}"
@@ -13099,7 +13117,7 @@ class MessageHandler:
                 
                 # === 第三步：发送结果（官方/OneBot 双模式安全发送） ===
                 if success:
-                    await self._发送群图片双模式(group_id, user_id, result)
+                    await self._发送群图片双模式(group_id, user_id, result, msg_id=_draw_mid)
                     print(f"[AI绘画] ✅ 生成成功: {result}")
                 else:
                     # 不回退智谱，直接提示画师跑路了
@@ -13152,8 +13170,9 @@ class MessageHandler:
             print(f"[发送] ❌ 群文本发送异常: {_异常详情(e)}")
             return False
 
-    async def _发送群图片双模式(self, group_id, user_id, 图片路径: str) -> bool:
-        """按当前模式发送群图片（CQ:image），官方模式走官方图片上传发送。"""
+    async def _发送群图片双模式(self, group_id, user_id, 图片路径: str, msg_id: str = "") -> bool:
+        """按当前模式发送群图片（CQ:image），官方模式走官方图片上传发送。
+        官方模式必须带 msg_id 做被动回复，否则主动消息会被 40034105 拒绝。"""
         try:
             _abs = os.path.abspath(图片路径)
             _cq = f"[CQ:image,file=file:///{_abs}]"
@@ -13168,7 +13187,11 @@ class MessageHandler:
                 if hasattr(_oba, "清洗群openid"):
                     _g = _oba.清洗群openid(_g)
                 try:
-                    _ok, _err = await _oba.send_message_official(_cq, group_openid=_g)
+                    # 官方被动回复：必须带 msg_id（原事件），否则主动消息被拒
+                    if msg_id:
+                        _ok, _err = await _oba.send_message_official(_cq, group_openid=_g, official_msg_id=msg_id)
+                    else:
+                        _ok, _err = await _oba.send_message_official(_cq, group_openid=_g)
                     if _ok:
                         return True
                     print(f"[发送] ⚠️ 官方图片发送失败: {_err}")
