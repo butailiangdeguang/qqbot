@@ -13138,7 +13138,8 @@ class MessageHandler:
                 try:
                     _openid_at = (getattr(self, "_user_openid_cache", {}) or {}).get(str(user_id), "")
                     if _openid_at:
-                        _msg = f"<@{_openid_at}> {文本}"
+                        # QQ 官方 @ 格式：<@!openid>（带感叹号）
+                        _msg = f"<@!{_openid_at}> {文本}"
                 except Exception:
                     pass
             if hasattr(self, "_official_mode") and self._official_mode:
