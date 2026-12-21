@@ -13065,11 +13065,11 @@ class MessageHandler:
         # ===== 发"正在作画"提示：用 msg_id 被动回复 =====
         if _draw_mid and _draw_gopen:
             try:
-                await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True)
+                await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True, msg_id=_draw_mid)
             except Exception:
                 pass
         else:
-            await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True)
+            await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True, msg_id=_draw_mid)
         
         # 防重复执行锁
         lock_key = f"ai_draw_{group_id}"
@@ -13084,8 +13084,8 @@ class MessageHandler:
                 return self._create_reply("group", user_id, group_id, "⏰ 画画有冷却时间，请稍后再试哦~")
         self._ai_draw_locks[lock_key] = now
         
-        # 1. 先发提示消息（官方/OneBot 双模式安全发送，websocket 为 None 时不崩）
-        await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True)
+        # 1. 先发提示消息（官方被动回复：带 msg_id）
+        await self._发送群文本双模式(group_id, user_id, "🎨 正在查阅资料并努力作画，请稍候...", add_at=True, msg_id=_draw_mid)
         
         # 2. 核心：放到后台异步执行，绝不卡主线程
         async def draw_task():
@@ -13122,11 +13122,11 @@ class MessageHandler:
                 else:
                     # 不回退智谱，直接提示画师跑路了
                     print(f"[AI绘画] ❌ Agnes 画图失败: {result}")
-                    await self._发送群文本双模式(group_id, user_id, "☁️ 画师跑路了，稍后再试试吧~", add_at=True)
+                    await self._发送群文本双模式(group_id, user_id, "☁️ 画师跑路了，稍后再试试吧~", add_at=True, msg_id=_draw_mid)
             except Exception as e:
                 print(f"[AI绘画] 💥 后台任务异常: {_异常详情(e)}")
                 try:
-                    await self._发送群文本双模式(group_id, user_id, "☁️ 画师跑路了，稍后再试试吧~", add_at=True)
+                    await self._发送群文本双模式(group_id, user_id, "☁️ 画师跑路了，稍后再试试吧~", add_at=True, msg_id=_draw_mid)
                 except Exception:
                     pass
 
@@ -13135,7 +13135,7 @@ class MessageHandler:
         return None
 
     # ==================== 双模式安全发送（官方 API / OneBot 通用） ====================
-    async def _发送群文本双模式(self, group_id, user_id, 文本: str, add_at: bool = False) -> bool:
+    async def _发送群文本双模式(self, group_id, user_id, 文本: str, add_at: bool = False, msg_id: str = "") -> bool:
         """按当前模式发送群文本：官方走官方接口，OneBot 走 websocket。
         websocket 为 None（官方模式）时绝不崩，失败静默返回 False。"""
         try:
@@ -13152,8 +13152,14 @@ class MessageHandler:
                     return False
                 if hasattr(_oba, "清洗群openid"):
                     _g = _oba.清洗群openid(_g)
-                _ok, _err = await _oba.send_group_text(int(group_id) if str(group_id).isdigit() else 0,
-                                                       _msg, group_openid=_g)
+                # 官方被动回复：带 msg_id + msg_seq（msg_type=0 文本），避免主动消息 40034105
+                if msg_id:
+                    _seq_txt, _ = await _oba.分配msg_seq(msg_id)
+                    _ok, _err = await _oba.发送群消息_显式seq(
+                        _g, msg_id, _seq_txt, msg_type=0, content=_msg)
+                else:
+                    _ok, _err = await _oba.send_group_text(int(group_id) if str(group_id).isdigit() else 0,
+                                                           _msg, group_openid=_g)
                 if not _ok:
                     print(f"[发送] ⚠️ 官方文本发送失败: {_err}")
                 return bool(_ok)
