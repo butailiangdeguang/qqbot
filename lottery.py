@@ -424,6 +424,18 @@ class LotterySystem:
                 _写文字((MARGIN, y), _line, fill="white")
             y += 40
 
+        # ===== 5.5 二十四节气提示（cnlunar，失败静默）=====
+        try:
+            import cnlunar as _cnl_lot
+            from datetime import datetime as _dt_lot
+            _lunar_lot = _cnl_lot.Lunar(_dt_lot.now(), godType='8char')
+            _term_lot = str(getattr(_lunar_lot, 'todaySolarTerms', '') or '')
+            if _term_lot and _term_lot != "无":
+                _写文字((W // 2, y), f"🌿 今日节气：{_term_lot}", fill="white", font=_fs, anchor="ma")
+                y += 36
+        except Exception:
+            pass
+
         if _cal.get("memorial"):
             _ml = f"🚩 今天是【{_cal['memorial']}】"
             try:

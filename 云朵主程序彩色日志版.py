@@ -696,6 +696,17 @@ def 拼装签到文本(签到结果msg: str, bonus: int = 0, 日期: datetime = 
         else:
             _行.append(_公历)
 
+        # ---------- ③.5 二十四节气提示（cnlunar） ----------
+        try:
+            import cnlunar as _cnl
+            _lunar_c = _cnl.Lunar(_dt, godType='8char')
+            _today_term = str(getattr(_lunar_c, 'todaySolarTerms', '') or '')
+            if _today_term and _today_term != "无":
+                _行.append(f"🌿 今日节气：{_today_term}")
+        except Exception as _e_term:
+            # 节气库不可用时静默跳过，绝不影响签到主流程
+            pass
+
         # ---------- ④ 距离下一个法定节假日 ----------
         _next = str((_cal or {}).get("next_holiday") or "").strip()
         if _next:
