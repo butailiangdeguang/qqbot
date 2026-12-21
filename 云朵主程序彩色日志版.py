@@ -13171,11 +13171,10 @@ class MessageHandler:
             return False
 
     async def _发送群图片双模式(self, group_id, user_id, 图片路径: str, msg_id: str = "") -> bool:
-        """按当前模式发送群图片（CQ:image），官方模式走官方图片上传发送。
-        官方模式必须带 msg_id 做被动回复，否则主动消息会被 40034105 拒绝。"""
+        """按当前模式发送群图片。
+        官方模式：照搬抽签逻辑——upload_image_official_group 拿 file_info + 发送群消息_显式seq(msg_type=7) 被动回复。
+        必须带 msg_id 做被动回复，否则主动消息被 40034105 拒绝。"""
         try:
-            _abs = os.path.abspath(图片路径)
-            _cq = f"[CQ:image,file=file:///{_abs}]"
             if hasattr(self, "_official_mode") and self._official_mode:
                 import official_bot_adapter as _oba
                 _g = (getattr(self, "_official_group_openid_cache", {}) or {}).get(str(group_id))
@@ -13187,12 +13186,26 @@ class MessageHandler:
                 if hasattr(_oba, "清洗群openid"):
                     _g = _oba.清洗群openid(_g)
                 try:
-                    # 官方被动回复：必须带 msg_id（原事件），否则主动消息被拒
-                    if msg_id:
-                        _ok, _err = await _oba.send_message_official(_cq, group_openid=_g, official_msg_id=msg_id)
-                    else:
-                        _ok, _err = await _oba.send_message_official(_cq, group_openid=_g)
+                    # ===== ① 上传图片拿 file_info（照搬抽签）=====
+                    if not os.path.exists(图片路径):
+                        print(f"[发送] ❌ 图片不存在: {图片路径}")
+                        return False
+                    with open(图片路径, "rb") as _f:
+                        _img_data = _f.read()
+                    _img_name = os.path.basename(图片路径) or "image.png"
+                    _file_info = await _oba.upload_image_official_group(_g, _img_data, _img_name)
+                    if not _file_info:
+                        print(f"[发送] ⚠️ 图片上传失败（file_info 空）")
+                        return False
+                    # ===== ② 被动回复：msg_id + msg_seq（msg_type=7 富媒体）=====
+                    if not msg_id:
+                        print(f"[发送] ⚠️ 缺 msg_id，无法被动回复，主动消息会被拒")
+                        return False
+                    _seq_img, _ = await _oba.分配msg_seq(msg_id)
+                    _ok, _err = await _oba.发送群消息_显式seq(
+                        _g, msg_id, _seq_img, msg_type=7, file_info=_file_info)
                     if _ok:
+                        print(f"[发送] ✅ 官方图片被动回复成功 seq={_seq_img}")
                         return True
                     print(f"[发送] ⚠️ 官方图片发送失败: {_err}")
                 except Exception as _e:
