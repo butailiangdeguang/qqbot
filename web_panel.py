@@ -42,6 +42,7 @@ _queue = queue.Queue()      # 消息推送队列
 _srv = None                 # HTTP server
 _loop = None                # 主事件循环
 _recall_fn = None           # 撤回回调
+_mute_fn = None             # 禁言回调
 _send_fn = None             # 发送回调
 _group_openid_resolver = None  # 数字群号 -> group_openid
 
@@ -194,7 +195,8 @@ def _store_message(onebot: dict):
             "text": text[:2000],
             "images": images[:6],
             "videos": videos[:3],
-            "msg_id": str(onebot.get("message_id") or onebot.get("_official_msg_id") or ""),
+            # 撤回必须用官方真实 msg_id（ROBOT1.0_...），不能用 OneBot message_id/假QQ
+            "msg_id": str(onebot.get("_official_msg_id") or onebot.get("message_id") or ""),
             "recalled": False,
         }
         with _lock:
@@ -258,6 +260,20 @@ def do_recall(group_id: str, msg_id: str):
     if _recall_fn is None:
         return False, "撤回回调未注册"
     return _run_coro(_recall_fn(goid, msg_id))
+
+
+def do_mute(group_id: str, member_id: str, seconds: int):
+    """网页禁言：调主程序注册的禁言回调。member_id 为官方 member_openid。"""
+    if not member_id:
+        return False, "缺少成员 ID"
+    if not seconds or seconds <= 0:
+        return False, "禁言时长必须大于0"
+    goid = _resolve_group_openid(group_id)
+    if not goid:
+        return False, "无法解析群 OpenID"
+    if _mute_fn is None:
+        return False, "禁言回调未注册"
+    return _run_coro(_mute_fn(goid, member_id, seconds))
 
 
 def do_send(group_id: str, text: str):
@@ -394,7 +410,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # ==================== 启动 ====================
-def start(loop=None, recall_fn=None, send_fn=None, group_openid_resolver=None):
+def start(loop=None, recall_fn=None, send_fn=None, group_openid_resolver=None, mute_fn=None):
     """启动中控台（幂等）。主程序在 official_bot_main() 里调用本函数。"""
     global _srv
     if _srv is not None:
@@ -557,7 +573,7 @@ function renderMsg(m){
   return '<div class="msg'+(m.recalled?' recalled':'')+'"><div class="head"><span><span class="nick">'+esc(m.nickname)+'</span>('+esc(m.user_id)+')</span><span>群 '+esc(m.group_id)+' · '+esc(m.time)+'</span></div>'+
     '<div class="t">'+esc(m.text)+'</div>'+(imgs?'<div class="imgs">'+imgs+'</div>':'')+
     '<div class="meta">'+recTag+'<span>ID: '+esc(m.msg_id)+'</span>'+
-    '<button class="btn-red" onclick="recall('+esc(m.group_id)+','+esc(m.msg_id)+',this)">撤回</button></div></div>';
+    '<button class="btn-red" onclick="recall('+esc(m.group_id)+','+esc(m.msg_id)+',this)">撤回</button>'+'<button class="btn-red" onclick="mute('+esc(m.group_id)+','+esc(m.msg_id)+',this)">禁言1小时</button></div></div>';
 }
 async function recall(gid,mid,btn){
   if(!mid){alert('该消息无ID');return;}
@@ -566,6 +582,15 @@ async function recall(gid,mid,btn){
   const r=await api('/api/recall',{method:'POST',body:JSON.stringify({group_id:gid,msg_id:mid})});
   btn.disabled=false;btn.textContent='撤回';
   if(r.ok)btn.parentElement.innerHTML='<span class="rec-tag">已撤回</span>';
+  else alert('失败：'+(r.error||'未知'));
+}
+async function mute(gid,mid,btn){
+  if(!mid){alert('该消息无ID');return;}
+  if(!confirm('确认禁言该用户1小时？'))return;
+  btn.disabled=true;btn.textContent='禁言中...';
+  const r=await api('/api/mute',{method:'POST',body:JSON.stringify({group_id:gid,member_id:mid,seconds:3600})});
+  btn.disabled=false;btn.textContent='禁言1小时';
+  if(r.ok)alert('已禁言该用户1小时');
   else alert('失败：'+(r.error||'未知'));
 }
 async function loadGroups(){
