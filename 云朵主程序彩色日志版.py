@@ -20059,6 +20059,15 @@ async def _official_ws_session(handler, openid_map, save_map, intents, label, ga
                             # ===== 转换消息时传入映射表 =====
                             onebot = convert_official_to_onebot(data, openid_map, save_map)
                             if onebot:
+                                # ===== 网页中控台【实时】推送：消息一到就立刻进网页缓存，绝不等待后续
+                                # 指令/AI/B站下载/AG 等耗时处理（否则网页要等 10 多秒才显示，实时性差）。
+                                # 纯粹是 Web 显示优化，不参与任何收发/审核逻辑，失败静默。=====
+                                try:
+                                    if onebot.get("post_type") == "message" and onebot.get("message_type") == "group":
+                                        import web_panel as _wp_early
+                                        _wp_early.push_message(onebot)
+                                except Exception:
+                                    pass
                                 # ===== 事件分流：按原始 event_type 明确打印 =====
                                 _raw_evt = data.get("t", "")
                                 if _raw_evt == "GROUP_AT_MESSAGE_CREATE":
@@ -20123,12 +20132,8 @@ async def _official_ws_session(handler, openid_map, save_map, intents, label, ga
                                         if hasattr(handler, "anti_recall") and handler.anti_recall:
                                             handler.anti_recall.record_message(onebot)
                                         print(f"[适配器] 📝 已记录全量群聊消息（防撤回缓存）")
-                                        # 中控台推送（失败静默，不影响主流程；web_panel 可能未加载，安全兜底）
-                                        try:
-                                            import web_panel as _wp_push
-                                            _wp_push.push_message(onebot)
-                                        except Exception:
-                                            pass
+                                        # 注：网页中控台推送已在消息入口处【实时】执行（push_message），
+                                        # 此处不再重复推送，避免消息等到指令/AI处理完才显示。
                                     except Exception as e:
                                         print(f"[适配器] ⚠️ 记录全量消息失败: {e}")
                                     # ③ 违禁词检测（全量普通消息不阻塞主循环，改为后台异步任务执行）

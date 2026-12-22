@@ -553,7 +553,7 @@ async function showApp(){
   document.getElementById('auth').style.display='none';
   const app=document.getElementById('app'); app.style.display='flex';
   document.getElementById('stats').textContent='加载中...';
-  await load(); setInterval(load,3000);
+  await load(); setInterval(load,1000);  // 实时性：1 秒轮询，配合后端消息入口即时推送
 }
 async function load(){
   const q=document.getElementById('q').value.trim(), gid=document.getElementById('gid').value;
