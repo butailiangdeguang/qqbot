@@ -9104,10 +9104,27 @@ class MessageHandler:
             if data.get("sender", {}).get("is_bot", False):
                 return None
             
-            # ===== 屏蔽指定机器人号 =====
+            # ===== 屏蔽指定机器人号（OneBot 按 QQ，官方模式按 openid 反查）=====
             BLOCKED_BOTS = ["2854196310", "2854196309"]
-            if str(data.get("user_id", "")) in BLOCKED_BOTS:
+            _uid_bl = str(data.get("user_id", ""))
+            if _uid_bl in BLOCKED_BOTS:
                 return None
+            # 官方模式：发送者 openid 反查是否对应被屏蔽机器人
+            if hasattr(self, "_official_mode") and self._official_mode:
+                try:
+                    _uoid_bl = str(data.get("_official_user_openid") or "")
+                    if _uoid_bl:
+                        # 反查 openid -> QQ，匹配被屏蔽机器人
+                        _uid_by_openid = ""
+                        for _k, _v in (getattr(self, "_user_openid_cache", {}) or {}).items():
+                            if _v == _uoid_bl:
+                                _uid_by_openid = _k
+                                break
+                        if _uid_by_openid in BLOCKED_BOTS:
+                            print(f"[屏蔽] 机器人 {_uoid_bl[:12]}... 消息已屏蔽")
+                            return None
+                except Exception:
+                    pass
             
             # ===== 🆕 屏蔽 q群管家 =====
             sender_info = data.get("sender", {})
