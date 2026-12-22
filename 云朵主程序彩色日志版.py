@@ -17875,14 +17875,26 @@ async def 发送图文入群欢迎(群openid: str, 新人openid: str,
         _headers = {"Authorization": f"QQBot {_token}", "Content-Type": "application/json"}
         _payload = None
         if _img:
-            # ===== 图文：先上传图片拿 file_info，再 msg_type=7 图文发送 =====
+            # ===== 图文：先上传图片拿 file_info，再 msg_type=7 图文发送（失败自动重试3次） =====
             try:
                 import official_bot_adapter as _oba_w
                 with open(_img, "rb") as _if:
                     _img_data = _if.read()
                 _img_name = os.path.basename(_img)
-                _file_info = await _oba_w.upload_image_official_group(
-                    群openid, _img_data, _img_name)
+                _file_info = None
+                _up_err = ""
+                for _t in range(1, 4):   # 最多 3 次重试
+                    try:
+                        _file_info = await _oba_w.upload_image_official_group(
+                            群openid, _img_data, _img_name)
+                        if _file_info:
+                            break
+                        _up_err = "返回空 file_info"
+                    except Exception as _e_up:
+                        _up_err = _异常详情(_e_up)
+                    print(f"[入群欢迎] ⏳ 图片上传失败（第{_t}/3次: {_up_err}），2s后重试")
+                    if _t < 3:
+                        await asyncio.sleep(2)
                 if _file_info:
                     _payload = {
                         "msg_type": 7,
@@ -17891,7 +17903,7 @@ async def 发送图文入群欢迎(群openid: str, 新人openid: str,
                     }
                     print(f"[入群欢迎] 🖼️ 图文欢迎: 已上传图片 {_img_name} ({len(_img_data)} bytes)")
                 else:
-                    print("[入群欢迎] ⚠️ 图片上传失败，降级纯文本")
+                    print(f"[入群欢迎] ⚠️ 图片上传失败（3次重试后仍失败），降级纯文本")
             except Exception as _e_img:
                 print(f"[入群欢迎] ⚠️ 图文上传异常，降级纯文本: {_异常详情(_e_img)}")
         if _payload is None:
