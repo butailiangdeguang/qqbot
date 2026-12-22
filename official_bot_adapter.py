@@ -1648,7 +1648,8 @@ def convert_official_to_onebot(data, openid_map=None, save_map_callback=None):
                     "user_id": fake_user_id,
                     "nickname": d.get("author", {}).get("username", ""),
                     # 官方 author.member_role: member=普通成员, admin=管理员, owner=群主
-                    "role": (d.get("author", {}) or {}).get("member_role", "") or "member"
+                    "role": (d.get("author", {}) or {}).get("member_role", "") or "member",
+                    "is_bot": bool((d.get("author", {}) or {}).get("bot", False))
                 },
                 "_official_user_openid": user_openid,
                 "_official_msg_id": msg_id,
@@ -1688,7 +1689,8 @@ def convert_official_to_onebot(data, openid_map=None, save_map_callback=None):
                     "user_id": fake_user_id,
                     "nickname": d.get("author", {}).get("username", ""),
                     # 官方 author.member_role: member=普通成员, admin=管理员, owner=群主
-                    "role": (d.get("author", {}) or {}).get("member_role", "") or "member"
+                    "role": (d.get("author", {}) or {}).get("member_role", "") or "member",
+                    "is_bot": bool((d.get("author", {}) or {}).get("bot", False))
                 },
                 "_member_role": (d.get("author", {}) or {}).get("member_role", "") or "member",
                 "_official_user_openid": user_openid,
