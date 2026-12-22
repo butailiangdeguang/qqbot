@@ -16263,7 +16263,16 @@ class MessageHandler:
                 params["message"] = message
             else:
                 # 其余所有回复：都加 @（= 官方模式转 <@openid>，NapCat 用 CQ 码）
-                params["message"] = f"[CQ:at,qq={user_id}] {message}"
+                # 官方模式下 user_id 可能是假QQ/映射，先反查真实 openid（否则发送时 @ 变纯文本）
+                _at_uid = str(user_id)
+                if hasattr(self, "_official_mode") and self._official_mode:
+                    try:
+                        _oid_at = (getattr(self, "_user_openid_cache", {}) or {}).get(_at_uid, "")
+                        if _oid_at:
+                            _at_uid = _oid_at
+                    except Exception:
+                        pass
+                params["message"] = f"[CQ:at,qq={_at_uid}] {message}"
         
             # 防撤回记录
             if hasattr(self, "anti_recall") and self.anti_recall:
