@@ -13211,28 +13211,50 @@ class MessageHandler:
                 if hasattr(_oba, "清洗群openid"):
                     _g = _oba.清洗群openid(_g)
                 try:
-                    # ===== ① 上传图片拿 file_info（照搬抽签）=====
+                    # ===== ① 上传图片拿 file_info（照搬抽签，失败自动重试2次）=====
                     if not os.path.exists(图片路径):
                         print(f"[发送] ❌ 图片不存在: {图片路径}")
                         return False
                     with open(图片路径, "rb") as _f:
                         _img_data = _f.read()
                     _img_name = os.path.basename(图片路径) or "image.png"
-                    _file_info = await _oba.upload_image_official_group(_g, _img_data, _img_name)
+                    _file_info = None
+                    _up_err_s = ""
+                    for _t in range(1, 3):   # 上传最多2次
+                        try:
+                            _file_info = await _oba.upload_image_official_group(_g, _img_data, _img_name)
+                            if _file_info:
+                                break
+                            _up_err_s = "返回空 file_info"
+                        except Exception as _e_up:
+                            _up_err_s = _异常详情(_e_up)
+                        print(f"[发送] ⏳ 图片上传失败（第{_t}/2次: {_up_err_s}），2s后重试")
+                        if _t < 2:
+                            await asyncio.sleep(2)
                     if not _file_info:
-                        print(f"[发送] ⚠️ 图片上传失败（file_info 空）")
+                        print(f"[发送] ⚠️ 图片上传失败（2次重试后仍失败: {_up_err_s}）")
                         return False
-                    # ===== ② 被动回复：msg_id + msg_seq（msg_type=7 富媒体）=====
+                    # ===== ② 被动回复：msg_id + msg_seq（msg_type=7 富媒体，发送失败重试2次）=====
                     if not msg_id:
                         print(f"[发送] ⚠️ 缺 msg_id，无法被动回复，主动消息会被拒")
                         return False
-                    _seq_img, _ = await _oba.分配msg_seq(msg_id)
-                    _ok, _err = await _oba.发送群消息_显式seq(
-                        _g, msg_id, _seq_img, msg_type=7, file_info=_file_info)
+                    _ok, _err = False, "未发送"
+                    for _t in range(1, 3):   # 发送最多2次
+                        _seq_img, _ = await _oba.分配msg_seq(msg_id)
+                        try:
+                            _ok, _err = await _oba.发送群消息_显式seq(
+                                _g, msg_id, _seq_img, msg_type=7, file_info=_file_info)
+                        except Exception as _e_send:
+                            _ok, _err = False, _异常详情(_e_send)
+                        if _ok:
+                            break
+                        print(f"[发送] ⏳ 图片发送失败（第{_t}/2次: {_err}），2s后重试")
+                        if _t < 2:
+                            await asyncio.sleep(2)
                     if _ok:
                         print(f"[发送] ✅ 官方图片被动回复成功 seq={_seq_img}")
                         return True
-                    print(f"[发送] ⚠️ 官方图片发送失败: {_err}")
+                    print(f"[发送] ⚠️ 官方图片发送失败（2次重试后仍失败）: {_err}")
                 except Exception as _e:
                     print(f"[发送] ⚠️ 官方图片发送异常: {_异常详情(_e)}")
                 return False
