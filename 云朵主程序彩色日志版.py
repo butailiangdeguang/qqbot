@@ -17193,32 +17193,22 @@ if APP_ID:
     print(f"[官方适配] ✅ 已读取 APP_ID: {APP_ID[:6]}...")
 if BOT_QQ:
     print(f"[官方适配] ✅ 机器人QQ号: {BOT_QQ}")
-# ========== 绝对强制的配置读取 ==========
+# ========== 配置读取（从 config.json，静默不打印敏感信息）==========
 import os
 import json
 
-# 强制锁定当前文件的绝对目录
 _CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 _CONFIG_PATH = os.path.join(_CURRENT_DIR, "config.json")
-
-print(f"\n🚨 [底层开盒] 当前工作目录: {os.getcwd()}")
-print(f"🚨 [底层开盒] 配置文件绝对路径: {_CONFIG_PATH}")
-print(f"🚨 [底层开盒] 文件到底存不存在: {os.path.exists(_CONFIG_PATH)}")
 
 try:
     with open(_CONFIG_PATH, "r", encoding="utf-8") as f:
         _CONFIG = json.load(f)
-    print(f"🚨 [底层开盒] JSON 里的所有键: {list(_CONFIG.keys())}")
-except Exception as e:
-    print(f"🚨 [底层开盒] 读取直接报错了！报错信息: {e}")
+except Exception:
     _CONFIG = {}
 
-# 强制赋值，别管有没有值，都强塞给全局变量
-APP_ID = _CONFIG.get("QQ_OFFICIAL_APP_ID", "找不到这个键")
-APP_SECRET = _CONFIG.get("QQ_OFFICIAL_APP_SECRET", "找不到这个键")
-BOT_QQ = _CONFIG.get("QQ_OFFICIAL_BOT_QQ", "找不到这个键")
-
-print(f"🚨 [底层开盒] 强塞给全局变量后的 APP_ID: {APP_ID}")
+APP_ID = _CONFIG.get("QQ_OFFICIAL_APP_ID", "")
+APP_SECRET = _CONFIG.get("QQ_OFFICIAL_APP_SECRET", "")
+BOT_QQ = _CONFIG.get("QQ_OFFICIAL_BOT_QQ", "")
 # ========================================
 # ========== Token 管理 ==========
 def get_access_token_sync():

@@ -49,7 +49,7 @@ if BOT_QQ:
 # ========== Token 管理 ==========
 def get_access_token_sync():
     global ACCESS_TOKEN, TOKEN_EXPIRE_TIME
-    print(f"[官方适配] 当前使用的 APP_ID: {APP_ID}")
+    print(f"[官方适配] 当前使用的 APP_ID: {str(APP_ID)[:6]}...")
     if not APP_ID or not APP_SECRET:
         print(f"[官方适配] ❌ 缺少 APP_ID 或 APP_SECRET (APP_ID='{APP_ID}', APP_SECRET长度={len(APP_SECRET)})，无法获取 Token")
         return None
