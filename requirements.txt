@@ -1,0 +1,8 @@
+﻿aiohttp
+websockets
+requests
+Pillow
+bilibili-api-python
+cnlunar
+colorama
+psutil

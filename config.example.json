@@ -1,0 +1,12 @@
+{
+  "QQ_OFFICIAL_APP_ID": "",
+  "QQ_OFFICIAL_APP_SECRET": "",
+  "QQ_OFFICIAL_BOT_QQ": "",
+  "BOT_MODE": "1_1",
+  "DEFAULT_ADMINS": [],
+  "api": "",
+  "api_url": "https://api.agnes-ai.cn/v1",
+  "zhipu_api": "",
+  "zhipu_url": "https://open.bigmodel.cn/api/paas/v4",
+  "AI_MODERATION_ENABLED": false
+}
