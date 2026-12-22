@@ -10557,8 +10557,10 @@ class MessageHandler:
                         f"🎋 【{result_name}】\n{result_desc}\n✨ 运势值: {score}")
 
                 print(f"[抽签调试] ✅ 图片文件存在，准备发送")
+                # 传原事件 msg_id（被动回复，避免主动消息被拒/去重）
+                _lot_mid = str((raw_message_data or {}).get("_official_msg_id") or (raw_message_data or {}).get("message_id") or "").strip()
                 result = await self._send_help_image_async(
-                    message_type, user_id, group_id, img_path
+                    message_type, user_id, group_id, img_path, msg_id=_lot_mid
                 )
                 if result:
                     return result
@@ -15285,7 +15287,7 @@ class MessageHandler:
         return "\n".join(lines)
     
     
-    async def _send_help_image_async(self, message_type: str, user_id: str, group_id: str, img_data) -> Optional[Dict]:
+    async def _send_help_image_async(self, message_type: str, user_id: str, group_id: str, img_data, msg_id: str = "") -> Optional[Dict]:
         """发送帮助图片 - 自动适配 NapCat 和官方适配器"""
         try:
             from PIL import Image
@@ -15308,6 +15310,26 @@ class MessageHandler:
                 
                 # ===== 官方适配器：通过 WebSocket 返回 reply =====
                 if hasattr(self, '_official_mode') and self._official_mode:
+                    # 若有 msg_id，改为被动回复（上传图片 + 显式seq），避免主动消息被 40034105 拒
+                    if msg_id:
+                        try:
+                            import official_bot_adapter as _oba_hi
+                            _g_hi = (getattr(self, "_official_group_openid_cache", {}) or {}).get(str(group_id))
+                            if not _g_hi:
+                                _g_hi = _oba_hi.group_id_map.get(str(group_id))
+                            if _g_hi:
+                                with open(abs_path, "rb") as _f_hi:
+                                    _img_hi = _f_hi.read()
+                                _fi_hi = await _oba_hi.upload_image_official_group(_g_hi, _img_hi, os.path.basename(abs_path))
+                                if _fi_hi:
+                                    _sq_hi, _ = await _oba_hi.分配msg_seq(msg_id)
+                                    _ok_hi, _err_hi = await _oba_hi.发送群消息_显式seq(
+                                        _g_hi, msg_id, _sq_hi, msg_type=7, file_info=_fi_hi)
+                                    if _ok_hi:
+                                        print(f"[帮助图片] ✅ 官方图片被动回复成功 seq={_sq_hi}")
+                                        return {"_handled": True}
+                        except Exception as _e_hi:
+                            print(f"[帮助图片] ⚠️ 官方图片被动回复异常: {_异常详情(_e_hi)}")
                     print(f"[帮助图片] 📤 官方适配器模式，返回 reply")
                     return {
                         "action": "send_msg",
